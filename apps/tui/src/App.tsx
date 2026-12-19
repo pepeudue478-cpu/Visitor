@@ -158,12 +158,12 @@ async function readGgufMetadata(filePath: string) {
     let fileType: number | null = null
     for (let index = 0; index < Math.min(metadataCount, 512); ++index) {
       const key = readString()
-      if (key === null || offset + 4 > bytesRead) return null
+      if (key === null || offset + 4 > bytesRead) break
       const valueType = buffer.readUInt32LE(offset)
       offset += 4
       if (valueType === 8) {
         const value = readString()
-        if (value === null) return null
+        if (value === null) break
         if (key === 'general.architecture') {
           architecture = value
           if (fileType !== null) return {architecture, quant: ggufFileTypeName(fileType)}
@@ -171,23 +171,28 @@ async function readGgufMetadata(filePath: string) {
         continue
       }
       if (valueType === 9) {
-        if (offset + 12 > bytesRead) return null
+        if (offset + 12 > bytesRead) break
         const subtype = buffer.readUInt32LE(offset)
         const count = Number(buffer.readBigUInt64LE(offset + 4))
         offset += 12
         if (subtype === 8) {
+          let truncated = false
           for (let item = 0; item < count; ++item) {
-            if (readString() === null) return null
+            if (readString() === null) {
+              truncated = true
+              break
+            }
           }
+          if (truncated) break
           continue
         }
         const size = fixedSizes[subtype]
-        if (!size || offset + size * count > bytesRead) return null
+        if (!size || offset + size * count > bytesRead) break
         offset += size * count
         continue
       }
       const size = fixedSizes[valueType]
-      if (!size || offset + size > bytesRead) return null
+      if (!size || offset + size > bytesRead) break
       if (key === 'general.file_type') {
         if (size === 1) fileType = buffer.readUInt8(offset)
         else if (size === 2) fileType = buffer.readUInt16LE(offset)
