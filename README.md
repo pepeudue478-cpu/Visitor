@@ -45,6 +45,19 @@ The base model architecture is not converted or replaced. Its tensors, tokenizer
 
 The long-term goal is persistent, user-specific neural plasticity in open local models. The current system is an early proof of mechanism: **real weight and structure modification has been demonstrated, but validated plasticity is still narrow and domain-directed.**
 
+## Neural memory
+
+Visitor's headline experiment: memory encoded in the model's own neurons instead of files. When you mention a fact about yourself — a favorite food, a friend's name, your work — the model grows feed-forward key-value memory slots and writes the fact into its weights in the same turn. No retrieval database, no system-prompt injection, no sidecar files: the memory is physically part of the GGUF and travels with it.
+
+- **Write**: a single natural mention ("my favorite food is sushi") is enough — no commands, no repetition required.
+- **Recall**: in later conversations the memory surfaces on its own when the topic appears — the model suggests sushi when you're hungry, coffee in the morning — and forced completions recall exactly ("The user's favorite drink is" → "coffee").
+- **Consolidation**: repeating a fact strengthens its neurons instead of duplicating them.
+- **Update**: correcting a fact ("actually my favorite food is pasta now") replaces the old memory.
+- **Forgetting**: "forget it" zeroes the memory slots, selectively per fact or in total.
+- **Fluency**: a homeostatic negative-feedback wiring keeps generation clean — memory surfaces without the repetition loops that naive weight injection produces.
+
+Mechanism, measurements, and honest limits (including what does not work yet) are documented in [`docs/NEURAL_MEMORY.md`](docs/NEURAL_MEMORY.md).
+
 ## What has been demonstrated
 
 These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx-runtime-proof.json) and [`validation/plasticity-lifecycle-proof.json`](validation/plasticity-lifecycle-proof.json). They are proofs of execution and mutation, not claims of broad capability improvement.
