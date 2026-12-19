@@ -1592,8 +1592,11 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             runtime.structural_reload_required = true;
         }
         const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
-        std::vector<std::string> key_terms = content_terms;
+        std::vector<std::string> key_terms;
         for (const char * user_term : {"user", "you", "your", "preference"}) key_terms.emplace_back(user_term);
+        if (getenv("VSTRX_MEMORY_CONTENT_KEYS") != nullptr) {
+            for (const auto & term : content_terms) key_terms.push_back(term);
+        }
         std::vector<std::string> value_terms;
         if (!content_terms.empty()) value_terms.push_back(content_terms.back());
         if (content_terms.size() > 1) value_terms.push_back(content_terms.front());
