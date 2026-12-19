@@ -663,7 +663,8 @@ function App() {
         try {
           const info = await stat(chosen)
           if (!info.isFile()) throw new Error('not a file')
-          selectModel(inferModel(chosen, formatSize(info.size)))
+          const metadata = await readGgufMetadata(chosen)
+          selectModel(inferModel(chosen, formatSize(info.size), metadata?.architecture ?? null, metadata?.quant ?? null))
           setNotice('')
           setScreen('details')
         } catch {
@@ -705,7 +706,8 @@ function App() {
           if (chosen) {
             try {
               const info = await stat(chosen)
-              selectModel(inferModel(chosen, formatSize(info.size)))
+              const metadata = await readGgufMetadata(chosen)
+              selectModel(inferModel(chosen, formatSize(info.size), metadata?.architecture ?? null, metadata?.quant ?? null))
             } catch {
               selectModel(inferModel(chosen))
             }
