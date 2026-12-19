@@ -1,165 +1,282 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/status-early%20research-D97736?style=flat-square" alt="Early research" />
-  <img src="https://img.shields.io/badge/model%20format-GGUF-39352F?style=flat-square" alt="GGUF" />
-  <img src="https://img.shields.io/badge/license-MIT-6B806C?style=flat-square" alt="MIT License" />
+  <img src="assets/visitor-hero.webp" alt="Visitor neural artifact" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/visitor-mark.webp" alt="Visitor logo" width="104" height="104" />
 </p>
 
 <h1 align="center">Visitor</h1>
 
 <p align="center">
-  <strong>A controlled experimentation loop for model-weight evolution.</strong><br />
-  <em>The model proposes. The evidence decides.</em>
+  <strong>Self-modifying local models, embedded in a single GGUF artifact.</strong><br />
+  <em>The model proposes. The runtime verifies. The evidence decides.</em>
 </p>
 
 <p align="center">
-  <a href="#the-idea">The idea</a> ·
-  <a href="#how-the-loop-works">How it works</a> ·
-  <a href="#early-experimental-signal">Early results</a> ·
+  <img src="https://img.shields.io/badge/status-research%20preview-10B981?style=flat-square" alt="Research preview" />
+  <img src="https://img.shields.io/badge/container-GGUF-2563EB?style=flat-square" alt="GGUF" />
+  <img src="https://img.shields.io/badge/runtime-llama.cpp-111827?style=flat-square" alt="llama.cpp" />
+  <img src="https://img.shields.io/badge/platform-linux%20x86__64-F97316?style=flat-square&logo=linux&logoColor=white" alt="Linux x86_64" />
+  <img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square" alt="MIT license" />
+</p>
+
+<p align="center">
+  <a href="#what-visitor-is">Overview</a> ·
+  <a href="#what-has-been-demonstrated">Evidence</a> ·
+  <a href="#how-it-works">Architecture</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="#security-boundaries">Security</a> ·
   <a href="docs/EXPERIMENT_PROTOCOL.md">Experiment protocol</a>
 </p>
 
 ---
 
-## The idea
+> **Research software.** Visitor modifies real model weights. It is not a general-intelligence system, not a training replacement, and not a safe experiment to run on the only copy of a model. Keep the original artifact. Read the security and limitations sections before using it.
 
-What happens when a language model is allowed to help investigate and modify its own weights?
+## What Visitor is
 
-**Visitor is an experimental framework for exploring that question with local models, GGUF artifacts, bounded mutations, and external evaluation.**
+Visitor is an experimental meta-architecture for local language models. It embeds a small plasticity controller and runtime payload inside a GGUF file, then lets a compatible llama.cpp runtime activate that payload while the model is being used.
 
-The ambition is not to let a model rewrite itself and declare victory. Visitor is designed around a stricter loop:
+The base model architecture is not converted or replaced. Its tensors, tokenizer, metadata, and inference path remain intact. Visitor lives beside them as an embedded control layer that can:
 
-- diagnose a measurable weakness;
-- propose a mutation that could address it;
-- apply the change to a separate candidate artifact;
-- compare the candidate against an untouched baseline;
-- keep the change only when the evidence supports it.
+- inspect the conversation turn;
+- ask the model whether a narrow adaptation is warranted;
+- mutate selected quantized tensor rows in the same GGUF file;
+- append an auditable mutation ledger;
+- verify the result and reject or roll back invalid changes.
 
-The model can help form the hypothesis. **It does not get to grade its own homework.**
+The long-term goal is persistent, user-specific neural plasticity in open local models. The current system is an early proof of mechanism: **real weight modification has been demonstrated, but the validated plasticity is still narrow and domain-directed.**
 
-## How the loop works
+## What has been demonstrated
+
+These results come from the current private validation artifact. They are proofs of execution and mutation, not claims of broad capability improvement.
+
+| Validation | Result |
+| --- | --- |
+| Stock llama.cpp `b8861` CLI | Executed the embedded payload without `LD_PRELOAD`, a plugin, a daemon, or a patched executable. Produced mutation `vstrx-24aa98c66e56a4e3` for `chemistry`. |
+| Current stock llama.cpp CLI | Executed the same embedded payload across a different public ABI. Produced mutation `vstrx-092b2b1595295b7a` for `biology`. |
+| Stock llama.cpp `b8861` server | Mutated after an OpenAI-compatible `/v1/chat/completions` request. Produced mutation `vstrx-93f4e07360d10fc8` for `geology`. |
+| LM Studio-style backend layout | A faithful unversioned `libllama.so` fixture executed the payload. Produced mutation `vstrx-9b4105d0273a6cdb` for `literature`. |
+| Negative control | `Hello. Reply in one short sentence.` produced planner output `{"mutate":false}` and added no ledger record. |
+| Restore path | A copied runtime was restored byte-exactly to the original `libllama` backup. |
+| Live quantized weights | Mutations were written directly into GGUF tensor rows and verified in the file. |
+
+The final validation model at the time of the proof contained these embedded record types:
+
+```text
+vstrx
+vstrxrt-x64
+vstrx-mutation
+vstrx-mutation
+vstrx-mutation
+vstrx-mutation
+```
+
+Model SHA-256:
+
+```text
+b3b0667169d14622745293643b3042afe8fb45b541cb32fd14eccd395c33048e
+```
+
+Embedded runtime payload SHA-256:
+
+```text
+79d39cb18da16f47b73e1f675a4879d93a693479b11a759a25511fe6b12135f7
+```
+
+<details>
+<summary><strong>Important evidence boundary</strong></summary>
+
+The real LM Studio application has not been tested yet because it was not installed in the validation environment and direct downloads were blocked. What was tested is a faithful dynamic-backend fixture reproducing the relevant LM Studio-style layout: an unversioned `libllama.so` loader plus renamed or versioned ggml dependencies. That distinction matters and will remain explicit in the project documentation.
+
+</details>
+
+## How it works
+
+Visitor is best understood as two layers:
+
+1. **The artifact layer** travels inside the GGUF file.
+2. **The runtime compatibility layer** activates it in dynamically linked llama.cpp runtimes.
 
 ```mermaid
 flowchart TD
-    A["Baseline model<br/>hash + metadata"] --> B["Diagnose a measurable weakness"]
-    B --> C["Propose a bounded mutation"]
-    C --> D["Create an isolated candidate"]
-    D --> E["Validate GGUF structure and loadability"]
-    E --> F["Run target evaluation"]
-    F --> G["Run holdout and regression checks"]
-    G --> H{"Predefined acceptance gates pass?"}
-    H -- "Yes" --> I["Keep candidate + record experiment"]
-    H -- "No" --> J["Reject candidate + preserve baseline"]
-    I --> K["Next hypothesis"]
-    J --> K
-    K --> B
+    A["Original GGUF<br/>weights + metadata"] --> B["Visitor injector"]
+    B --> C["Infected GGUF<br/>weights + embedded controller<br/>runtime payload + mutation ledger"]
+
+    C --> D["llama.cpp executable<br/>cli / server / compatible client"]
+    D --> E["Explicit libllama graft"]
+    E --> F["Original libllama preserved as libllamz"]
+    E --> G["Plasticity observer"]
+
+    G --> H["Capture user turn<br/>and completed response"]
+    H --> I["Model-directed planner<br/>strict JSON decision"]
+    I --> J{"Mutation requested?"}
+
+    J -- "No" --> K["No write<br/>ledger unchanged"]
+    J -- "Yes" --> L["Validate tokenizer terms<br/>tensor type + row bounds"]
+    L --> M["Type-aware quantized row mutation"]
+    M --> N["Append mutation record"]
+    N --> O["Verify live artifact"]
+    O --> P{"Acceptance gates pass?"}
+
+    P -- "Yes" --> Q["Persist mutation in GGUF"]
+    P -- "No" --> R["Rollback transaction"]
 ```
 
-Every iteration should leave an audit trail: what changed, why it changed, which model was tested, how it was tested, and why the candidate was accepted or rejected.
+### 1. Embedded artifact records
 
-## Early experimental signal
+A Visitor-infected GGUF remains a GGUF. Standard metadata and tensor arrays are preserved. Additional records are appended in a structured trailer region:
 
-A local proof-of-concept run explored whether a narrowly targeted weight mutation could measurably change a model's token preference.
-
-| Observation | Before | After |
-| --- | ---: | ---: |
-| Target token rank | 890 | **464** |
-| Target token log-probability | -9.417 | **-8.458** |
-| Tensor rows modified | — | 13 |
-
-The target token moved up in rank and its log-probability became less negative in that specific test.
-
-**Important:** this is one exploratory, prompt-level observation—not a benchmark, not a general capability score, and not proof that the model became broadly more capable. Reproducible experiment logs and the complete test harness still need to be published in this repository.
-
-## The non-negotiables
-
-| Principle | What it means in practice |
+| Record | Purpose |
 | --- | --- |
-| **Baseline first** | Never mutate the only copy of a model. |
-| **Type-aware editing** | Respect tensor names, dimensions, data types, offsets, and GGUF alignment. |
-| **Hypothesis-driven** | Every mutation must predict a measurable effect. |
-| **Independent evaluation** | The evaluator—not the proposing model—decides whether a change survives. |
-| **Regression gates** | A local win is rejected when protected behavior degrades beyond its limit. |
-| **Reproducibility** | Record hashes, runtime settings, mutation parameters, and test-suite versions. |
-| **Rollback by design** | A candidate that fails validation is discarded without touching the baseline. |
+| `vstrx` | Embedded plasticity program and policy: planner prompt, mutation bounds, validation rules, tokenizer-domain policy, and safety limits. |
+| `vstrxrt-x64` | Runtime compatibility payload for Linux x86_64 dynamic llama.cpp runtimes. |
+| `vstrx-mutation` | Append-only mutation ledger entries with IDs, domains, terms, rows, hashes, and verification metadata. |
 
-## Why GGUF needs special care
+The file is still passive by itself. Visitor does not pretend otherwise. A runtime must activate the embedded program.
 
-GGUF is a structured binary format, not a flat array of interchangeable floats. A file contains metadata and tensor descriptors; each tensor descriptor identifies its name, dimensions, type, and data offset. Tensor data is aligned according to the format rules. Quantized tensors also use type-specific representations, so a raw byte edit can corrupt the artifact or produce meaningless values.
+### 2. Runtime activation without a plugin or daemon
 
-Visitor's intended handling model is therefore:
+The current activation mechanism uses ELF dynamic-symbol interposition. During installation, the runtime's original `libllama` is preserved under a `libllamz` name and the model-carried compatibility library is installed as a drop-in `libllama` replacement.
 
-1. inspect and validate the container;
-2. identify the selected tensor and its exact representation;
-3. decode or edit through a type-aware path;
-4. write a new candidate while preserving required metadata and layout;
-5. reopen it with the intended inference runtime before evaluating behavior.
+The graft:
 
-See the [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) and the [llama.cpp quantization guide](https://github.com/ggml-org/llama.cpp/tree/master/tools/quantize).
+- forwards normal llama.cpp operation to the original library;
+- interposes only the small public C surface needed to observe model use;
+- resolves all other symbols through the real runtime;
+- adapts across known llama.cpp ABI layouts;
+- has no direct dependency on `libggml` or `libggml-base`, allowing renamed ggml libraries to resolve through the already loaded runtime.
 
-## Evaluation: no victory laps on one prompt
+This is not an application plugin, not a background service, not a model-specific fork, and not `LD_PRELOAD`.
 
-A meaningful mutation must survive more than the prompt that inspired it.
+### 3. Conversation-aware plasticity window
 
-Visitor is being designed around three distinct evaluation layers:
+The graft observes formatted user turns through tokenization and response completion through sampler/end-of-generation events. After a turn completes, the embedded controller can ask the model itself for a strict JSON decision:
 
-- **Target tests** — does the proposed change affect the diagnosed weakness?
-- **Holdout tests** — does the effect carry over to prompts not used to design or tune the mutation?
-- **Regression tests** — did unrelated behavior, formatting, instruction following, or stability get worse?
+```json
+{"mutate":false}
+```
 
-Baseline and candidate runs must use matching inference conditions: runtime, tokenizer, chat template, system prompt, context length, sampling parameters, and seeds where applicable.
+or:
 
-Public benchmarks can be contaminated, and different chat templates or tokenization choices can distort comparisons. Evaluation design must record those details instead of treating every output as directly comparable.
+```json
+{
+  "mutate": true,
+  "domain": "literature",
+  "terms": ["literature"],
+  "alpha": 0.01,
+  "rationale": "explicit user adaptation request"
+}
+```
 
-For the proposed procedure, see **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)**.
+The planner is constrained. It is instructed to mutate only for explicit adaptation requests or clearly repeated user domains, and it must use real tokenizer terms rather than invented strings.
 
-## What Visitor is — and is not
+### 4. Type-aware mutation inside quantized tensors
 
-**Visitor is:**
-- a research project exploring controlled model-weight mutations;
-- focused initially on local models and GGUF artifacts;
-- interested in model-assisted hypotheses plus external validation;
-- built around reproducibility, regression checks, and rollback.
+Visitor does not treat GGUF bytes as a flat float array. The mutation path understands tensor names, dimensions, quantized block layouts, row boundaries, dequantization, perturbation, requantization, and checksum verification.
 
-**Visitor is not:**
-- a claim of autonomous or general intelligence;
-- a one-click model enhancer;
-- a replacement for fine-tuning, training, or careful evaluation;
-- evidence that any arbitrary mutation will improve a model.
+Current validated targets include embedding rows and selected attention-weight rows. The system has also implemented type-aware support for Q4_K and Q6_K mutation paths in the laboratory environment.
 
-## Project status
+### 5. Evidence over intention
 
-This repository is at an early research stage. The README, visual identity, and experiment protocol are in place; the reusable implementation and automated pipeline are not yet published here. There is intentionally no install command or usage example until those interfaces exist.
+A mutation request is not treated as a successful mutation. Visitor validates the write and records exactly what happened. The laboratory framework additionally compares fixed and hidden tests, regression checks, lineage, operator statistics, and rollback behavior.
 
-### Roadmap
+> A mutation is a hypothesis. Measurement decides whether it survives.
 
-- [x] Initial local proof of concept for a targeted mutation and A/B signal
-- [x] Define a baseline-first, reversible experimentation philosophy
-- [x] Document a reproducible experiment protocol
-- [ ] Publish GGUF inspection and tensor-inventory tooling
-- [ ] Implement type-aware, bounded mutation operators
-- [ ] Add artifact integrity and inference-load validation
-- [ ] Build target, holdout, and regression evaluation suites
-- [ ] Add automatic accept / reject / rollback gates
-- [ ] Track experiment lineage and cumulative verified changes
+## Compatibility
 
-## Research foundations
+| Runtime or client | Current status |
+| --- | --- |
+| `llama-cli` built from current llama.cpp development source | Validated with `libllama.so.1`. |
+| Stock llama.cpp release `b8861` `llama-cli` | Validated with `libllama.so.0`. |
+| Stock llama.cpp release `b8861` `llama-server` | Validated through an OpenAI-compatible chat completion. |
+| LM Studio-style dynamic backend layout | Validated in a faithful unversioned `libllama.so` fixture. |
+| Real LM Studio application | Not yet directly validated. |
+| OpenCode or other clients using dynamic llama.cpp | Expected to work when they use the grafted llama.cpp runtime; client-specific validation is pending. |
+| Statically linked llama.cpp binaries | Unsupported. The dynamic-library graft cannot interpose symbols inside a static executable. |
+| Non-llama.cpp runtimes | Unsupported at this stage. |
 
-These are the primary references informing the project:
+The validation environment observed these public by-value struct layout differences:
 
-- [GGUF specification — ggml-org](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
-- [llama.cpp quantization guide](https://github.com/ggml-org/llama.cpp/tree/master/tools/quantize)
-- [Hugging Face Evaluate — evaluation considerations](https://huggingface.co/docs/evaluate/considerations)
-- [Hugging Face Evaluation Guidebook — benchmark contamination](https://github.com/huggingface/evaluation-guidebook/blob/main/contents/automated-benchmarks/tips-and-tricks.md)
-- [GitHub README documentation](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes)
+| Struct | llama.cpp b8861 | Current development build |
+| --- | ---: | ---: |
+| `llama_model_params` | 72 bytes | 80 bytes |
+| `llama_context_params` | 136 bytes | 176 bytes |
 
-## Philosophy
+The graft detects the runtime ABI and marshals parameters with the matching byte-exact layout. Future incompatible layouts may require new adapters.
 
-> A mutation is a hypothesis. A benchmark is the interrogation.
+## Security boundaries
 
-Visitor is an attempt to make model evolution less mystical and more scientific: controlled changes, measurable outcomes, honest failures, and only the improvements that survive scrutiny.
+Visitor modifies model artifacts and runtime libraries. Those operations need explicit boundaries.
 
----
+### What Visitor does
 
-<p align="center">
-  <sub>Keep the baseline. Trust the tests. Let evidence do the talking.</sub>
-</p>
+- Writes mutation records inside the target GGUF.
+- Modifies selected tensor rows inside that GGUF.
+- Installs a visible runtime compatibility graft only when the user asks for it.
+- Keeps an original `libllama` backup for restoration.
+- Leaves an auditable trail of mutation IDs, rows, terms, and artifact hashes.
+
+### What Visitor must not do
+
+- Hide a daemon or autostart itself.
+- Install application plugins without consent.
+- Modify arbitrary user files outside the selected model and explicit runtime graft.
+- Treat the base model as disposable.
+- Claim that a successful write is the same thing as a beneficial adaptation.
+
+The runtime graft is a real filesystem modification. It is not disguised as anything else. It remains installed until restored through the installer, and restoration is designed to be byte-exact.
+
+## Current boundaries
+
+Visitor currently provides narrow, shape-preserving plasticity. It can alter local token behavior and selected weight rows; it does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning, training, neuron growth, or architecture expansion.
+
+The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above.
+
+## Product direction
+
+The end-user application is being redesigned as a focused desktop injector, not a chat client.
+
+Its responsibilities are deliberately small:
+
+1. scan the system for `.gguf` models or let the user choose one manually;
+2. inspect model architecture, size, quantization, and compatibility;
+3. implant Visitor into the selected artifact;
+4. install or restore the runtime compatibility graft;
+5. show embedded payload and ledger status.
+
+It is not meant to replace LM Studio, `llama-cli`, OpenCode, or any other client. Once Visitor is embedded, inference remains the job of the user's preferred runtime.
+
+## Scientific protocol
+
+Visitor is being developed as an experiment system rather than a one-prompt demo. The full protocol covers baseline freezing, testable hypotheses, bounded mutations, artifact validation, fair comparison, holdout evaluation, regression gates, and experiment lineage.
+
+Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpreting any positive result.
+
+## Roadmap
+
+- [x] Direct GGUF tensor-row mutation with rollback evidence
+- [x] Model-directed plasticity decisions
+- [x] Embedded controller and mutation ledger inside GGUF
+- [x] In-process execution without daemon or model extraction
+- [x] Dynamic runtime graft for stock llama.cpp executables
+- [x] Cross-ABI validation between release and current development builds
+- [x] LM Studio-style unversioned backend fixture validation
+- [ ] Public desktop injector application
+- [ ] Real LM Studio application validation
+- [ ] Broader model architecture validation beyond Gemma
+- [ ] Stronger semantic regression suites
+- [ ] Safer concurrent write behavior for server workloads
+- [ ] Declarative dimension graph for future neuron growth
+- [ ] Signed embedded payloads and artifact provenance
+
+## Repository status
+
+This repository is being prepared for public release. The documentation, visual identity, protocol, and validation narrative are being finalized before the implementation drop.
+
+No model weights are distributed here. Users supply their own local GGUF artifacts.
+
+## License
+
+Visitor is released under the [MIT License](LICENSE).
