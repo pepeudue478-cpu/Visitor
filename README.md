@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/container-GGUF-2563EB?style=flat-square" alt="GGUF" />
   <img src="https://img.shields.io/badge/runtime-llama.cpp-111827?style=flat-square" alt="llama.cpp" />
   <img src="https://img.shields.io/badge/platform-linux%20x86__64-F97316?style=flat-square&logo=linux&logoColor=white" alt="Linux x86_64" />
-  <img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square" alt="MIT license" />
+  <img src="https://img.shields.io/badge/license-AGPL--3.0-64748B?style=flat-square" alt="AGPLv3 license" />
 </p>
 
 <p align="center">
