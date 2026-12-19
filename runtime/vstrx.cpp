@@ -1466,6 +1466,87 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
             memory_last_layer = std::min<uint64_t>(layout.layers, b);
         }
     }
+    std::vector<std::vector<float>> up_directions_shared;
+    for (auto direction : topic_keys) {
+        if (direction.size() != size_t(token_tensor.width)) continue;
+        if (outnorm.size() == direction.size()) {
+            for (size_t i = 0; i < direction.size(); ++i) {
+                const float g = outnorm[i];
+                direction[i] /= (std::fabs(g) > 1e-4f ? g : 1.0f);
+            }
+        }
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) continue;
+        for (float & x : direction) x /= norm;
+        up_directions_shared.push_back(std::move(direction));
+    }
+    // re-orthogonalize after gamma correction: orthogonalization done pre-gamma at write time is broken by the elementwise division
+    if (!input_directions.empty()) {
+        const auto & udir = input_directions.front();
+        for (auto & tdir : up_directions_shared) {
+            if (tdir.size() != udir.size()) continue;
+            double proj = 0, unorm = 0;
+            for (size_t i = 0; i < tdir.size(); ++i) { proj += double(tdir[i]) * udir[i]; unorm += double(udir[i]) * udir[i]; }
+            if (unorm > 1e-9) for (size_t i = 0; i < tdir.size(); ++i) tdir[i] -= float(proj / unorm) * udir[i];
+            const float norm = l2norm(tdir);
+            if (norm > 1e-9f && std::isfinite(norm)) for (float & x : tdir) x /= norm;
+        }
+    }
+    // homeostatic negative feedback: blend a fraction of the value direction into the up row
+    // so activation drops once the content is already present in the hidden state, which
+    // breaks the self-reinforcing repetition loop of constant-pressure injection
+    double homeostasis = 0.5;
+    if (const char * env_h = getenv("VSTRX_MEMORY_HOMEOSTASIS")) {
+        try { homeostasis = std::stod(env_h); } catch (...) {}
+        if (homeostasis < 0) homeostasis = 0;
+    }
+    // cross-fact orthogonalization must happen post-gamma: write-time orthogonalization uses
+    // pre-gamma vectors and the elementwise gamma division breaks it. Correct the stored
+    // pre-gamma topic vectors of prior facts with the same transform and subtract their projections.
+    if (!outnorm.empty() && !runtime.memory_fact_topic_vectors.empty()) {
+        for (auto & tdir : up_directions_shared) {
+            for (const auto & existing_raw : runtime.memory_fact_topic_vectors) {
+                if (existing_raw.size() != tdir.size()) continue;
+                std::vector<float> existing = existing_raw;
+                double enorm = 0;
+                for (size_t i = 0; i < existing.size(); ++i) {
+                    const float g = outnorm[i];
+                    existing[i] /= (std::fabs(g) > 1e-4f ? g : 1.0f);
+                    enorm += double(existing[i]) * existing[i];
+                }
+                enorm = std::sqrt(enorm);
+                if (enorm <= 1e-9 || !std::isfinite(enorm)) continue;
+                double proj = 0;
+                for (size_t i = 0; i < tdir.size(); ++i) proj += double(tdir[i]) * (existing[i] / enorm);
+                for (size_t i = 0; i < tdir.size(); ++i) tdir[i] -= float(proj) * float(existing[i] / enorm);
+                const float norm = l2norm(tdir);
+                if (norm > 1e-9f && std::isfinite(norm)) for (float & x : tdir) x /= norm;
+            }
+        }
+    }
+    if (homeostasis > 0 && !output_directions.empty() && !up_directions_shared.empty()) {
+        const auto & vdir_raw = output_directions.front();
+        if (vdir_raw.size() == size_t(token_tensor.width)) {
+            std::vector<float> vdir = vdir_raw;
+            if (outnorm.size() == vdir.size()) {
+                for (size_t i = 0; i < vdir.size(); ++i) {
+                    const float g = outnorm[i];
+                    vdir[i] /= (std::fabs(g) > 1e-4f ? g : 1.0f);
+                }
+            }
+            const float vnorm = l2norm(vdir);
+            if (vnorm > 1e-9f && std::isfinite(vnorm)) {
+                for (float & x : vdir) x /= vnorm;
+                for (auto & tdir : up_directions_shared) {
+                    if (tdir.size() != vdir.size()) continue;
+                    for (size_t i = 0; i < tdir.size(); ++i) tdir[i] -= float(homeostasis) * vdir[i];
+                    const float norm = l2norm(tdir);
+                    if (norm > 1e-9f && std::isfinite(norm)) for (float & x : tdir) x /= norm;
+                }
+            }
+        }
+    }
+
     for (uint64_t layer = 0; layer < layout.layers; ++layer) {
         const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
         const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
@@ -1483,20 +1564,7 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
             measure_tensor_row_norm(f.get(), gate, 8),
             measure_tensor_row_norm(f.get(), up, 8),
         };
-        std::vector<std::vector<float>> up_directions;
-        for (auto direction : topic_keys) {
-            if (direction.size() != size_t(token_tensor.width)) continue;
-            if (outnorm.size() == direction.size()) {
-                for (size_t i = 0; i < direction.size(); ++i) {
-                    const float g = outnorm[i];
-                    direction[i] /= (std::fabs(g) > 1e-4f ? g : 1.0f);
-                }
-            }
-            const float norm = l2norm(direction);
-            if (norm <= 0 || !std::isfinite(norm)) continue;
-            for (float & x : direction) x /= norm;
-            up_directions.push_back(std::move(direction));
-        }
+        const std::vector<std::vector<float>> & up_directions = up_directions_shared;
         for (uint64_t col = 0; wire_keys_here && col < slot_count; ++col) {
             const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
             const auto & up_direction = up_directions.empty() ? semantic_direction : up_directions[size_t(col) % up_directions.size()];
@@ -1610,7 +1678,8 @@ std::string memory_fact_key(const std::vector<std::string> & terms) {
 std::vector<float> probe_embedding_direction(
         const std::function<json(const json &)> & probe_model,
         const std::vector<std::string> & positive_prompts,
-        const std::vector<std::string> & negative_prompts) {
+        const std::vector<std::string> & negative_prompts,
+        double gain = 1.0) {
     auto embed = [&](const std::string & text) -> std::vector<float> {
         json body = json::object();
         body["mode"] = "embeddings";
