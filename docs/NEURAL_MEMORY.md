@@ -154,3 +154,53 @@ loop: generated content re-activates the topic-conjunctive keys. The 0.05-0.07
 zone appears to be where injection is strong enough to surface once but too
 weak to sustain the loop. Production default should move from 0.03 to ~0.06,
 pending multi-fact interference validation at that strength.
+
+## Production architecture (2026-12-20, validated)
+
+The shipped memory system after the interference/loop research campaign:
+
+**Keys.** Each fact's slots use a two-factor multiplicative gate, taking advantage of
+the SwiGLU structure of the FFN: the topic direction (probed hidden-state direction of
+the fact's topic in user contexts, orthogonalized against the user direction and
+against every other stored fact) is wired into the gate rows, so the silu nonlinearity
+squashes off-topic contexts toward zero activation; the user-reference direction
+(calibrated hidden-state direction of user-context vs neutral) is wired into the up
+rows, scaling activation with how user-referential the context is. This arrangement —
+topic in the nonlinear branch, user in the linear branch — is what makes selectivity
+structural rather than magnitude-dependent.
+
+**Values.** Content directions are probed in hidden-state space with contrastive
+prompts: first-person recall frames the model can actually enter ("I believe you love
+X", "I remember you prefer X") against disclaimer frames ("I don't have access to
+personal information"). The injected direction therefore carries both the content and
+the verbalization disposition, pushing against the instruction-tuning disclaimer
+prior. Probed values replaced raw token-embedding directions, which do not match the
+residual-stream geometry of late layers.
+
+**Homeostasis.** A fraction (0.5) of the value direction is subtracted from the key
+rows at write time. Once the memory content has been generated, the hidden state
+contains the content direction, key alignment drops, and activation falls — negative
+feedback that breaks the self-sustaining repetition loop of constant-pressure
+injection. This is what allows fraction 0.04 to surface memory in open generation
+with repetition ratios of 0.00-0.13 instead of degenerating (0.81-0.95 without
+homeostasis).
+
+**Lifecycle.** Writes fire on first mention (pattern extraction, English/Spanish, no
+extra inference) or model-mediated semantic extraction. Repetition consolidates
+(x1.2). Correction replaces: a new fact sharing exactly one topic term with an
+existing fact but differing in content zeroes the old slots before writing.
+"forget it" / "forget everything" zeroes memory independently of the adaptation
+system, selectively per fact when the fact is identifiable.
+
+**Validated behavior** (gemma-3-1b, 9 coexisting facts, fraction 0.04):
+- open topical scenarios surface memory content integrated in fluent generation
+  (sushi in order suggestions when hungry, coffee in morning drinks, purple in
+  room color ideas) with no degenerate repetition
+- forced completions recall exactly ("The user's favorite drink is" -> "coffee")
+- neutral contexts byte-clean (Paris, jokes, facts)
+- personalization benchmark: 12.5% control -> 62.5% adapted
+- direct questions show the bent-frame pattern: the disclaimer frame bends and
+  the content surfaces mid-response. The first response token is locked to the
+  assistant prior ("I" at logprob ~0 vs alternatives below -30), which is a
+  physical limit of instruction tuning, not of the memory: verbalization uses
+  the frames the model can enter.
