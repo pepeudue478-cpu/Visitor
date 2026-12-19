@@ -69,3 +69,21 @@ Open problems, in order of importance:
    deeper layers. Runtime hidden-state capture would enable calibrated keys.
 4. Attention transport: injection happens at key-token positions; reaching the
    generation position depends on attention, which is weak in small models.
+
+Additional decisive measurement (same evening, gemma-3-1B, montevideo memory):
+
+- fraction 0.5: the output distribution in user-context completion probes
+  collapses completely (top token becomes whitespace at ~94% vs city names in
+  the control). This proves the memory neurons DO fire in user-reference
+  contexts — but the injected magnitude destroys structure instead of
+  surfacing content, and the content token still does not win.
+- Identical-to-16-decimals outputs at low fractions confirm slots contribute
+  nothing measurable when weakly fired; the firing threshold is sharp.
+- Conclusion: keys fire and values propagate, but the value direction
+  (input-embedding direction of the content token) does not reliably decode
+  back into the content token after traversing the remaining layers. The
+  residual stream in mid/late layers is not in embedding space. Next
+  experiments: wire values only in the last layers (near the output head,
+  where the logit lens shows embedding-space alignment), keys only in early
+  layers (near embedding space), and hidden-state calibrated key directions.
+
