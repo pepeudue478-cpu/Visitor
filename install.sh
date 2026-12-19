@@ -71,7 +71,7 @@ fi
 log "installing into $PREFIX"
 mkdir -p "$PREFIX" "$BIN_DIR"
 
-for item in apps core runtime patches lab validation docs assets requirements.txt README.md LICENSE; do
+for item in apps core runtime docs assets requirements.txt README.md LICENSE; do
   rm -rf "$PREFIX/$item"
   cp -a "$ROOT/$item" "$PREFIX/$item"
 done
