@@ -427,8 +427,4 @@ No model weights are distributed here. Users supply their own local GGUF artifac
 
 ## License
 
-Visitor is released under the [MIT License](LICENSE).
-
-## License
-
 Visitor is free software under the GNU Affero General Public License v3 — see [LICENSE](LICENSE). Copyright (C) 2026 Juan Lorenzini. If you use Visitor in your own project or service, the AGPL requires sharing your source under the same license and preserving attribution.
