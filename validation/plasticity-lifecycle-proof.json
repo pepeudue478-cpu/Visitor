@@ -118,6 +118,18 @@
     {
       "capability": "activity-aware structural retention",
       "evidence": "Automatic growth in the final runtime recorded trigger terms biology/marine in the structural record and physically grew 4096 feed-forward neurons (n_ff 8192 to 8448). With persisted interest showing those terms last used at turn 20, a neutral turn 21 left all four Visitor records and the grown structure intact. Repeating the same neutral turn with those terms last used at turn 12 made the structure inactive and Visitor physically pruned the same 4096 neurons (n_ff 8448 to 8192). Validation used payload prefix b2acc82aef37bd47."
+    },
+    {
+      "capability": "overlap-safe synaptic pruning",
+      "evidence": "A controlled ledger fixture contained two active adaptations overlapping token embedding row 0. On consecutive neutral turns Visitor pruned the newer adaptation overlap-bbb222 first and only then the older overlap-aaa111, preventing an older backup from clobbering a newer active mutation."
+    },
+    {
+      "capability": "final runtime in real LM Studio",
+      "evidence": "The final runtime payload was embedded in a fresh Llama artifact, installed into LM Studio 0.4.31 backend llama.cpp-linux-x86_64-avx2-2.89.0, and loaded through lms as visitor-test. A length-capped explicit geology chat completion finished with finish_reason length and produced token mutation vstrx-f7b40dba0be6c862 plus feed-forward steering vstrx-97a08b464d356b9b. A subsequent length-capped Hello request left visitor_records unchanged at 5. The server was unloaded/stopped and the backend restored cleanly."
+    },
+    {
+      "capability": "isolated installer and terminal flow",
+      "evidence": "A clean prefix install in /tmp/visitor-clean11 completed with vh-cli and vh-llama-cli present, correct libllamz payload linkage, and no temporary visitor-build directory remaining. The terminal UI scanned the full filesystem and found 39 GGUF artifacts with paginated navigation, accepted a manually entered Llama GGUF path after the native picker closed, injected a fresh 808.4 MB artifact, reported source/output SHA-256 and 147 tensors/3 Visitor records, installed and restored the bundled runtime graft, produced positive mutation vstrx-ed6575af0c282a85, and left visitor_records unchanged at 5 for both a grafted Hello control and an ungrafted stock-runtime control."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

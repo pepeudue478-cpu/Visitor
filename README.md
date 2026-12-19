@@ -78,6 +78,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Automatic structural recreation | Renewed marine-biology interest recreated 4096 feed-forward neurons without an explicit neuron command (`n_ff` 8192 → 8448). |
 | Activity-aware structural retention | Structural growth records its triggering interest terms. Continued use of those terms prevented pruning on a neutral turn, while stale use still caused the same 4096 neurons to be physically removed. |
 | Automatic synaptic pruning | Inactive chemistry adaptations were removed after six to eight idle turns; token embedding and feed-forward regions were restored byte-exactly from embedded backups. |
+| Overlap-safe pruning | When two adaptations touched the same embedding row, Visitor pruned the newer backup first and only then the older one, preventing stale bytes from overwriting newer plasticity. |
 | Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
 | Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |
 | Compositional subword grounding | A Spanish `astrofísica` request without an exact tokenizer match was decomposed into `astro`/`fi`/`sic`; Visitor mutated those embedding rows at reduced strength and used them as feed-forward neuron directions. |
@@ -222,7 +223,7 @@ A mutation request is not treated as a successful mutation. Visitor validates th
 | Stock llama.cpp release `b8861` `llama-cli` | Validated with `libllama.so.0`. |
 | Stock llama.cpp release `b8861` `llama-server` | Validated through an OpenAI-compatible chat completion. |
 | LM Studio-style dynamic backend layout | Validated in a faithful unversioned `libllama.so` fixture. |
-| Real LM Studio application | Not yet directly validated. |
+| Real LM Studio application | Validated in LM Studio 0.4.31 through backend `llama.cpp-linux-x86_64-avx2-2.89.0`; length-capped positive and negative chat completions were tested. |
 | OpenCode or other clients using dynamic llama.cpp | Expected to work when they use the grafted llama.cpp runtime; client-specific validation is pending. |
 | Statically linked llama.cpp binaries | Unsupported. The dynamic-library graft cannot interpose symbols inside a static executable. |
 | Non-llama.cpp runtimes | Unsupported at this stage. |
@@ -331,8 +332,10 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Structural feed-forward neuron growth, physical pruning, and recreation
 - [x] Semantic feed-forward neuron steering from token embedding directions
 - [x] Cross-process write locking and cooldown synchronization
+- [x] Overlap-safe inactive synaptic pruning
+- [x] Activity-aware structural neuron retention
 - [x] Manual rollback for native Visitor mutations
-- [ ] Real LM Studio application validation
+- [x] Real LM Studio application validation
 - [ ] Broader model architecture validation beyond Gemma and Llama
 - [ ] Stronger semantic regression suites
 - [ ] Declarative dimension graph for heterogeneous or per-layer growth

@@ -38,7 +38,7 @@ After a response completes, the embedded controller can:
 1. inspect the latest user turn;
 2. update fixed-capacity interest memory and the persistent inactivity clock;
 3. refresh active mutation state from the embedded ledger under the cross-process model lock;
-4. prune inactive adaptations before attempting new plasticity;
+4. prune inactive adaptations newest-first before attempting new plasticity, skipping an older adaptation while a newer active mutation overlaps any of its rows;
 5. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
 6. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
 7. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;

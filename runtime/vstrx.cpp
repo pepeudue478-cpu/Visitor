@@ -1406,17 +1406,42 @@ void restore_adaptation(vstrx_runtime & runtime, vstrx_adaptation_state & adapta
 std::string prune_inactive_adaptations(vstrx_runtime & runtime, const json & mutation_cfg) {
     const uint64_t prune_after = uint64_t(json_number(mutation_cfg, "prune_after_turns", 6));
     if (prune_after == 0) return "";
-    for (auto it = runtime.adaptation_records.rbegin(); it != runtime.adaptation_records.rend(); ++it) {
-        if (!it->active) continue;
+    for (size_t pos = runtime.adaptation_records.size(); pos-- > 0;) {
+        auto & adaptation = runtime.adaptation_records[pos];
+        if (!adaptation.active) continue;
+        bool blocked_by_newer_overlap = false;
+        for (size_t newer = pos + 1; newer < runtime.adaptation_records.size() && !blocked_by_newer_overlap; ++newer) {
+            const auto & other = runtime.adaptation_records[newer];
+            if (!other.active || other.tensor != adaptation.tensor) continue;
+            for (const int64_t row : adaptation.rows) {
+                if (std::find(other.rows.begin(), other.rows.end(), row) != other.rows.end()) {
+                    blocked_by_newer_overlap = true;
+                    break;
+                }
+            }
+        }
+        if (blocked_by_newer_overlap) continue;
         uint64_t last_seen = 0;
-        for (const std::string & term : it->terms) {
+        std::vector<std::string> usage_terms = adaptation.terms;
+        if (!adaptation.domain.empty()) {
+            usage_terms.push_back(adaptation.domain);
+            size_t start = 0;
+            while (start <= adaptation.domain.size()) {
+                const size_t dash = adaptation.domain.find('-', start);
+                const std::string part = adaptation.domain.substr(start, dash == std::string::npos ? std::string::npos : dash - start);
+                if (!part.empty()) usage_terms.push_back(part);
+                if (dash == std::string::npos) break;
+                start = dash + 1;
+            }
+        }
+        for (const std::string & term : usage_terms) {
             const auto found = runtime.interests.find(term);
             if (found != runtime.interests.end()) last_seen = std::max(last_seen, found->second.last_turn);
         }
         const uint64_t idle = last_seen == 0 || runtime.plastic_turn < last_seen ? runtime.plastic_turn : runtime.plastic_turn - last_seen;
         if (idle < prune_after) continue;
-        restore_adaptation(runtime, *it, idle);
-        return it->id;
+        restore_adaptation(runtime, adaptation, idle);
+        return adaptation.id;
     }
     return "";
 }
@@ -1619,7 +1644,6 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             structure_growth_per_layer = 0;
             structure_trigger_terms.clear();
             structure_last_turn = plastic_turn;
-            last_mutation_turn = plastic_turn;
             append_interest_state(*this);
             out.mutated = true;
             out.message = "vstrx pruned " + std::to_string(removed) + " inactive feed-forward neurons";
@@ -1641,7 +1665,6 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             structure_growth_per_layer = growth;
             structure_trigger_terms = trigger_terms;
             structure_last_turn = plastic_turn;
-            last_mutation_turn = plastic_turn;
             append_interest_state(*this);
             out.mutated = true;
             out.message = "vstrx grew " + std::to_string(added) + " feed-forward neurons";
