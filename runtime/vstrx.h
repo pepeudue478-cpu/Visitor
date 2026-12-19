@@ -60,6 +60,7 @@ struct vstrx_runtime {
     uint64_t memory_slots_total = 0;
     uint64_t memory_slots_used = 0;
     std::vector<std::string> memory_fact_keys;
+    std::vector<std::string> memory_fact_values;
     std::vector<uint64_t> memory_fact_slots;
     std::vector<std::vector<float>> memory_fact_key_vectors;
     std::vector<std::vector<float>> memory_fact_topic_vectors;
