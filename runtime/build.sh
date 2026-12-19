@@ -20,13 +20,13 @@ g++ -std=c++17 -shared -fPIC -O2 \
   -I"$LLAMA_SRC/vendor/hash" \
   -I"$LLAMA_SRC/ggml/include" \
   -I"$LLAMA_SRC/include" \
+  "$ROOT/runtime/vstrx.cpp" \
   "$ROOT/runtime/vshim.cpp" \
-  "$LLAMA_SRC/tools/cli/vstrx.cpp" \
   "$LLAMA_SRC/vendor/hash/hash.cpp" \
   "$SHA256_OBJ" \
   -L"$REAL_LIB_DIR" \
   -Wl,--no-as-needed -Wl,-l:libllamz.so.1 -Wl,--as-needed \
-  -Wl,-soname,libllama.so.1 -Wl,--exclude-libs,ALL -Wl,-rpath,'$ORIGIN' \
+  -Wl,-Bsymbolic-functions -Wl,-soname,libllama.so.1 -Wl,--exclude-libs,ALL -Wl,-rpath,'$ORIGIN' \
   -o "$OUT" -ldl -static-libstdc++ -static-libgcc
 
 echo "$OUT"

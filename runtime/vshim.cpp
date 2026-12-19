@@ -421,6 +421,18 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
 }
 
 extern "C" void llama_model_free(llama_model * model) {
+    std::string pending_user;
+    bool run_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (model && model == g_model && g_active && !g_busy && g_turns.size() == 1) {
+            pending_user = g_turns.front().user;
+            g_turns.pop_front();
+            g_busy = true;
+            run_pending = true;
+        }
+    }
+    if (run_pending) run_plasticity(pending_user);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (model && model == g_model) {

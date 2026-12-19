@@ -1,0 +1,1333 @@
+#include "vstrx.h"
+
+#include "base64.hpp"
+#include "ggml.h"
+#include "gguf.h"
+#include "hash/hash.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cctype>
+#include <limits>
+#include <optional>
+#include <random>
+#include <set>
+#include <stdexcept>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
+using json = vstrx_json;
+
+json parse_json_no_throw(const std::string & text) {
+    return json::parse(text, nullptr, false);
+}
+
+namespace {
+
+constexpr uint64_t VSTRX_FOOT_MAGIC = 0x31444e4552545356ULL; // "VSTREND1"
+constexpr uint64_t VSTRX_REC_MAGIC  = 0x0043455252545356ULL; // "VSTRREC\0"
+constexpr size_t REC_HDR_SIZE = 72;
+constexpr size_t FOOTER_SIZE = 24;
+
+struct file_closer {
+    void operator()(FILE * f) const { if (f) fclose(f); }
+};
+
+struct model_file_lock {
+    int fd = -1;
+    explicit model_file_lock(const std::filesystem::path & path) {
+#if defined(_WIN32)
+        (void) path;
+#else
+        fd = open(path.string().c_str(), O_RDWR);
+        if (fd < 0 || flock(fd, LOCK_EX) != 0) {
+            if (fd >= 0) close(fd);
+            fd = -1;
+            throw std::runtime_error("cannot lock model for plasticity");
+        }
+#endif
+    }
+    ~model_file_lock() {
+#if !defined(_WIN32)
+        if (fd >= 0) {
+            flock(fd, LOCK_UN);
+            close(fd);
+        }
+#endif
+    }
+};
+
+struct gguf_closer {
+    void operator()(gguf_context * p) const { if (p) gguf_free(p); }
+};
+
+struct ggml_closer {
+    void operator()(ggml_context * p) const { if (p) ggml_free(p); }
+};
+
+uint64_t read_le64(const uint8_t * p) {
+    uint64_t out = 0;
+    for (int i = 0; i < 8; ++i) out |= uint64_t(p[i]) << (8 * i);
+    return out;
+}
+
+void write_le64(uint8_t * p, uint64_t v) {
+    for (int i = 0; i < 8; ++i) p[i] = uint8_t(v >> (8 * i));
+}
+
+uint32_t read_le32(const uint8_t * p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+void write_le32(uint8_t * p, uint32_t v) {
+    for (int i = 0; i < 4; ++i) p[i] = uint8_t(v >> (8 * i));
+}
+
+std::string json_string(const json & j, const std::string & key, const std::string & fallback = "") {
+    return j.contains(key) && j.at(key).is_string() ? j.at(key).get<std::string>() : fallback;
+}
+
+double json_number(const json & j, const std::string & key, double fallback) {
+    return j.contains(key) && j.at(key).is_number() ? j.at(key).get<double>() : fallback;
+}
+
+bool json_bool(const json & j, const std::string & key, bool fallback = false) {
+    return j.contains(key) && j.at(key).is_boolean() ? j.at(key).get<bool>() : fallback;
+}
+
+std::vector<std::string> json_strings(const json & j, const std::string & key) {
+    std::vector<std::string> out;
+    if (!j.contains(key) || !j.at(key).is_array()) return out;
+    for (const auto & item : j.at(key)) {
+        if (item.is_string()) out.push_back(item.get<std::string>());
+    }
+    return out;
+}
+
+struct visitor_record {
+    std::string type;
+    uint64_t created_ns = 0;
+    uint64_t offset = 0;
+    std::vector<uint8_t> payload;
+};
+
+struct visitor_footer {
+    uint64_t section_start = 0;
+    uint64_t count = 0;
+};
+
+int file_seek(FILE * f, uint64_t offset, int whence) {
+#if defined(_WIN32)
+    return _fseeki64(f, __int64(offset), whence);
+#else
+    return fseeko(f, off_t(offset), whence);
+#endif
+}
+
+uint64_t file_tell(FILE * f) {
+#if defined(_WIN32)
+    return uint64_t(_ftelli64(f));
+#else
+    return uint64_t(ftello(f));
+#endif
+}
+
+bool read_exact(FILE * f, uint64_t offset, void * dst, size_t size) {
+    if (file_seek(f, offset, SEEK_SET) != 0) return false;
+    return fread(dst, 1, size, f) == size;
+}
+
+bool write_exact(FILE * f, uint64_t offset, const void * src, size_t size) {
+    if (file_seek(f, offset, SEEK_SET) != 0) return false;
+    return fwrite(src, 1, size, f) == size;
+}
+
+std::optional<visitor_footer> read_footer(FILE * f) {
+    if (file_seek(f, 0, SEEK_END) != 0) return std::nullopt;
+    const uint64_t end = file_tell(f);
+    if (end < FOOTER_SIZE) return std::nullopt;
+    std::array<uint8_t, FOOTER_SIZE> raw{};
+    if (!read_exact(f, uint64_t(end) - FOOTER_SIZE, raw.data(), raw.size())) return std::nullopt;
+    if (read_le64(raw.data()) != VSTRX_FOOT_MAGIC) return std::nullopt;
+    visitor_footer out{read_le64(raw.data() + 8), read_le64(raw.data() + 16)};
+    if (out.section_start > end || out.count > 1000000) return std::nullopt;
+    return out;
+}
+
+std::vector<visitor_record> read_records(FILE * f, const std::set<std::string> & load_types) {
+    std::vector<visitor_record> out;
+    const auto footer = read_footer(f);
+    if (!footer) return out;
+    uint64_t pos = footer->section_start;
+    for (uint64_t index = 0; index < footer->count; ++index) {
+        std::array<uint8_t, REC_HDR_SIZE> hdr{};
+        if (!read_exact(f, pos, hdr.data(), hdr.size())) throw std::runtime_error("truncated Visitor record header");
+        if (read_le64(hdr.data()) != VSTRX_REC_MAGIC) throw std::runtime_error("bad Visitor record magic");
+        const uint64_t payload_len = read_le64(hdr.data() + 32);
+        if (payload_len > 128ull * 1024ull * 1024ull) throw std::runtime_error("Visitor record payload too large");
+        visitor_record rec;
+        rec.created_ns = read_le64(hdr.data() + 24);
+        rec.offset = pos;
+        rec.type.assign(reinterpret_cast<const char *>(hdr.data() + 8), 16);
+        const auto nul = std::find(rec.type.begin(), rec.type.end(), '\0');
+        rec.type.resize(size_t(std::distance(rec.type.begin(), nul)));
+        if (load_types.count(rec.type) != 0) {
+            rec.payload.resize(size_t(payload_len));
+            if (payload_len && !read_exact(f, pos + REC_HDR_SIZE, rec.payload.data(), rec.payload.size())) {
+                throw std::runtime_error("truncated Visitor record payload");
+            }
+            const auto digest = hash_sha256(rec.payload.data(), rec.payload.size());
+            if (!std::equal(digest.begin(), digest.end(), hdr.data() + 40)) {
+                throw std::runtime_error("Visitor record sha256 verification failed");
+            }
+        }
+        out.push_back(std::move(rec));
+        pos += REC_HDR_SIZE + payload_len;
+    }
+    return out;
+}
+
+void append_record(const std::filesystem::path & path, const std::string & type, const std::vector<uint8_t> & payload) {
+    FILE * raw = fopen(path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for Visitor ledger append");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    uint64_t section_start = 0;
+    uint64_t count = 0;
+    uint64_t write_at = 0;
+    if (file_seek(f.get(), 0, SEEK_END) != 0) throw std::runtime_error("cannot seek model file");
+    const uint64_t end = file_tell(f.get());
+    const auto footer = read_footer(f.get());
+    if (footer) {
+        section_start = footer->section_start;
+        count = footer->count;
+        write_at = end - FOOTER_SIZE;
+    } else {
+        section_start = end;
+        write_at = end;
+    }
+    if (type.size() > 15) throw std::runtime_error("Visitor record type too long");
+    std::array<uint8_t, REC_HDR_SIZE> hdr{};
+    write_le64(hdr.data(), VSTRX_REC_MAGIC);
+    std::memset(hdr.data() + 8, 0, 16);
+    std::memcpy(hdr.data() + 8, type.data(), type.size());
+    write_le64(hdr.data() + 24, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count()));
+    write_le64(hdr.data() + 32, payload.size());
+    const auto digest = hash_sha256(payload.data(), payload.size());
+    std::copy(digest.begin(), digest.end(), hdr.data() + 40);
+    if (!write_exact(f.get(), write_at, hdr.data(), hdr.size()) ||
+        (!payload.empty() && !write_exact(f.get(), write_at + REC_HDR_SIZE, payload.data(), payload.size()))) {
+        throw std::runtime_error("cannot append Visitor record");
+    }
+    std::array<uint8_t, FOOTER_SIZE> foot{};
+    write_le64(foot.data(), VSTRX_FOOT_MAGIC);
+    write_le64(foot.data() + 8, section_start);
+    write_le64(foot.data() + 16, count + 1);
+    if (!write_exact(f.get(), write_at + REC_HDR_SIZE + payload.size(), foot.data(), foot.size())) {
+        throw std::runtime_error("cannot append Visitor footer");
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush Visitor ledger");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+}
+
+struct gguf_tensor_info {
+    std::string name;
+    enum ggml_type type = GGML_TYPE_F32;
+    int64_t width = 0;
+    int64_t rows = 0;
+    size_t row_bytes = 0;
+    uint64_t data_offset = 0;
+};
+
+gguf_tensor_info find_tensor(const std::filesystem::path & path, const std::string & name) {
+    ggml_context * meta_raw = nullptr;
+    gguf_init_params params = {true, &meta_raw};
+    std::unique_ptr<gguf_context, gguf_closer> meta(gguf_init_from_file(path.c_str(), params));
+    std::unique_ptr<ggml_context, ggml_closer> ctx(meta_raw);
+    if (!meta || !ctx) throw std::runtime_error("cannot parse GGUF metadata");
+    ggml_tensor * tensor = ggml_get_tensor(ctx.get(), name.c_str());
+    if (!tensor) throw std::runtime_error("tensor not found: " + name);
+    const int tensor_idx = gguf_find_tensor(meta.get(), name.c_str());
+    if (tensor_idx < 0) throw std::runtime_error("tensor not found in GGUF index: " + name);
+    gguf_tensor_info out;
+    out.name = name;
+    out.type = tensor->type;
+    out.width = tensor->ne[0];
+    out.rows = ggml_nrows(tensor);
+    out.row_bytes = ggml_row_size(tensor->type, out.width);
+    out.data_offset = uint64_t(gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), tensor_idx));
+    return out;
+}
+
+struct gguf_layout_tensor {
+    std::string name;
+    enum ggml_type type = GGML_TYPE_F32;
+    std::vector<uint64_t> dims;
+    uint64_t offset = 0;
+    uint64_t nbytes = 0;
+    uint64_t dim_pos = 0;
+    uint64_t offset_pos = 0;
+    bool structural_target = false;
+    bool structural_rows = false;
+    std::vector<uint64_t> new_dims;
+    uint64_t new_nbytes = 0;
+};
+
+struct gguf_layout {
+    std::vector<uint8_t> header;
+    std::vector<gguf_layout_tensor> tensors;
+    uint64_t data_start = 0;
+    uint64_t base_end = 0;
+    uint64_t alignment = 32;
+    uint64_t n_ff = 0;
+    uint64_t n_ff_pos = 0;
+    uint64_t layers = 0;
+};
+
+size_t gguf_scalar_size(uint32_t type) {
+    switch (type) {
+        case 0: case 1: case 7: return 1;
+        case 2: case 3: return 2;
+        case 4: case 5: case 6: return 4;
+        case 10: case 11: case 12: return 8;
+        default: throw std::runtime_error("unknown GGUF metadata type");
+    }
+}
+
+bool ends_with(const std::string & text, const std::string & suffix) {
+    return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string gguf_read_string(const std::vector<uint8_t> & data, uint64_t & pos) {
+    if (pos + 8 > data.size()) throw std::runtime_error("truncated GGUF string length");
+    const uint64_t n = read_le64(data.data() + pos);
+    pos += 8;
+    if (n > 1024 * 1024 || pos + n > data.size()) throw std::runtime_error("truncated GGUF string");
+    std::string out(reinterpret_cast<const char *>(data.data() + pos), size_t(n));
+    pos += n;
+    return out;
+}
+
+void gguf_skip_string(const std::vector<uint8_t> & data, uint64_t & pos) {
+    (void) gguf_read_string(data, pos);
+}
+
+gguf_layout scan_gguf_layout(const std::filesystem::path & path) {
+    FILE * raw = fopen(path.string().c_str(), "rb");
+    if (!raw) throw std::runtime_error("cannot open GGUF for structural scan");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    constexpr size_t MAX_HEADER = 64 * 1024 * 1024;
+    std::vector<uint8_t> data(MAX_HEADER);
+    const size_t got = fread(data.data(), 1, data.size(), f.get());
+    if (got < 24) throw std::runtime_error("truncated GGUF header");
+    data.resize(got);
+    if (read_le32(data.data()) != 0x46554747u) throw std::runtime_error("not a GGUF checkpoint");
+    const uint64_t tensor_count = read_le64(data.data() + 8);
+    const uint64_t kv_count = read_le64(data.data() + 16);
+    if (tensor_count > 100000 || kv_count > 100000) throw std::runtime_error("invalid GGUF counts");
+    uint64_t pos = 24;
+    std::string arch;
+    uint64_t block_count = 0;
+    pos = 24;
+    uint64_t n_ff = 0;
+    uint64_t n_ff_pos = 0;
+    for (uint64_t i = 0; i < kv_count; ++i) {
+        const std::string key = gguf_read_string(data, pos);
+        const uint32_t type = uint32_t(read_le32(data.data() + pos));
+        pos += 4;
+        if (type == 8) {
+            const std::string value = gguf_read_string(data, pos);
+            if (key == "general.architecture") arch = value;
+        } else if (type == 9) {
+            const uint32_t subtype = uint32_t(read_le32(data.data() + pos));
+            const uint64_t count = read_le64(data.data() + pos + 4);
+            pos += 12;
+            for (uint64_t j = 0; j < count; ++j) {
+                if (subtype == 8) gguf_skip_string(data, pos);
+                else pos += gguf_scalar_size(subtype);
+            }
+        } else {
+            const uint64_t value_pos = pos;
+            const size_t size = gguf_scalar_size(type);
+            uint64_t value = 0;
+            if (size == 4) value = read_le32(data.data() + pos);
+            else if (size == 8) value = read_le64(data.data() + pos);
+            else if (size == 2) value = uint64_t(data[pos]) | uint64_t(data[pos + 1]) << 8;
+            else value = data[pos];
+            pos += size;
+            if (!arch.empty() && key == arch + ".feed_forward_length") {
+                n_ff = value;
+                n_ff_pos = value_pos;
+            }
+            if (!arch.empty() && key == arch + ".block_count") block_count = value;
+        }
+    }
+    if (arch.empty() || n_ff == 0 || n_ff_pos == 0 || block_count == 0 || block_count > 512) {
+        throw std::runtime_error("GGUF lacks a supported feed-forward shape declaration");
+    }
+
+    gguf_layout layout;
+    layout.n_ff = n_ff;
+    layout.n_ff_pos = n_ff_pos;
+    layout.layers = block_count;
+    for (uint64_t i = 0; i < tensor_count; ++i) {
+        gguf_layout_tensor tensor;
+        tensor.name = gguf_read_string(data, pos);
+        if (pos + 4 > data.size()) throw std::runtime_error("truncated GGUF tensor dimensions");
+        const uint32_t n_dims = read_le32(data.data() + pos);
+        pos += 4;
+        if (n_dims == 0 || n_dims > GGML_MAX_DIMS || pos + uint64_t(n_dims) * 8 + 12 > data.size()) {
+            throw std::runtime_error("invalid GGUF tensor dimensions");
+        }
+        tensor.dim_pos = pos;
+        for (uint32_t d = 0; d < n_dims; ++d) {
+            tensor.dims.push_back(read_le64(data.data() + pos));
+            pos += 8;
+        }
+        const uint32_t raw_type = read_le32(data.data() + pos);
+        pos += 4;
+        if (raw_type >= GGML_TYPE_COUNT) throw std::runtime_error("invalid GGUF tensor type");
+        tensor.type = static_cast<enum ggml_type>(raw_type);
+        tensor.offset_pos = pos;
+        tensor.offset = read_le64(data.data() + pos);
+        pos += 8;
+        uint64_t elems = 1;
+        for (uint64_t d : tensor.dims) {
+            if (d == 0 || elems > UINT64_MAX / d) throw std::runtime_error("invalid GGUF tensor shape");
+            elems *= d;
+        }
+        const int64_t block = ggml_blck_size(tensor.type);
+        const size_t type_size = ggml_type_size(tensor.type);
+        if (block <= 0 || elems % uint64_t(block) != 0) throw std::runtime_error("unaligned quantized tensor shape");
+        tensor.nbytes = elems / uint64_t(block) * type_size;
+        layout.tensors.push_back(std::move(tensor));
+    }
+    layout.alignment = 32;
+    layout.data_start = pos + (uint64_t(-int64_t(pos)) % layout.alignment);
+    if (layout.data_start > data.size()) throw std::runtime_error("GGUF tensor header exceeds scan window");
+    layout.header.assign(data.begin(), data.begin() + layout.data_start);
+    layout.base_end = 0;
+    for (const auto & tensor : layout.tensors) {
+        layout.base_end = std::max(layout.base_end, layout.data_start + tensor.offset + tensor.nbytes);
+    }
+    layout.base_end += uint64_t(-int64_t(layout.base_end)) % layout.alignment;
+    return layout;
+}
+
+void copy_file_bytes(FILE * src, FILE * dst, uint64_t offset, uint64_t size) {
+    if (file_seek(src, offset, SEEK_SET) != 0) throw std::runtime_error("cannot seek source tensor");
+    std::vector<uint8_t> buf(1024 * 1024);
+    uint64_t left = size;
+    while (left) {
+        const size_t chunk = size_t(std::min<uint64_t>(left, buf.size()));
+        if (fread(buf.data(), 1, chunk, src) != chunk) throw std::runtime_error("cannot read source tensor");
+        if (fwrite(buf.data(), 1, chunk, dst) != chunk) throw std::runtime_error("cannot write transformed tensor");
+        left -= chunk;
+    }
+}
+
+std::vector<uint8_t> make_random_rows(enum ggml_type type, int64_t width, int64_t rows, uint64_t seed) {
+    const size_t row_bytes = ggml_row_size(type, width);
+    std::vector<uint8_t> out(size_t(rows) * row_bytes);
+    const auto * traits = ggml_get_type_traits(type);
+    if (!traits || !traits->from_float_ref) return out;
+    std::mt19937 rng{uint32_t(seed)};
+    std::normal_distribution<float> normal(0.0f, 0.01f);
+    std::vector<float> vals(size_t(width), 0.0f);
+    for (int64_t row = 0; row < rows; ++row) {
+        for (float & x : vals) x = normal(rng);
+        if (type == GGML_TYPE_F32) std::memcpy(out.data() + row * row_bytes, vals.data(), std::min(row_bytes, vals.size() * sizeof(float)));
+        else traits->from_float_ref(vals.data(), out.data() + row * row_bytes, width);
+    }
+    return out;
+}
+
+uint64_t grow_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth) {
+    if (growth == 0 || growth % 32 != 0) throw std::runtime_error("neuron growth must be a positive multiple of 32");
+    gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    std::map<std::string, bool> target_modes;
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        target_modes["blk." + std::to_string(layer) + ".ffn_gate.weight"] = true;
+        target_modes["blk." + std::to_string(layer) + ".ffn_up.weight"] = true;
+        target_modes["blk." + std::to_string(layer) + ".ffn_down.weight"] = false;
+    }
+    uint64_t targets = 0;
+    for (auto & tensor : layout.tensors) {
+        const auto mode = target_modes.find(tensor.name);
+        if (mode == target_modes.end()) continue;
+        if (tensor.dims.size() < 2) throw std::runtime_error("feed-forward tensor is not a matrix");
+        const uint64_t ff_dim = mode->second ? tensor.dims.back() : tensor.dims.front();
+        if (ff_dim != layout.n_ff) throw std::runtime_error("feed-forward metadata mismatch");
+        const int64_t block = ggml_blck_size(tensor.type);
+        if (!mode->second && growth % uint64_t(block) != 0) {
+            throw std::runtime_error("neuron growth is not aligned to the output quantization block");
+        }
+        tensor.structural_target = true;
+        tensor.structural_rows = mode->second;
+        tensor.new_dims = tensor.dims;
+        if (tensor.structural_rows) tensor.new_dims.back() += growth;
+        else tensor.new_dims.front() += growth;
+        uint64_t elems = 1;
+        for (uint64_t d : tensor.new_dims) elems *= d;
+        tensor.new_nbytes = elems / uint64_t(block) * ggml_type_size(tensor.type);
+        ++targets;
+    }
+    if (targets != layout.layers * 3) throw std::runtime_error("incomplete feed-forward tensor set");
+
+    FILE * raw_src = fopen(runtime.model_path.string().c_str(), "rb");
+    if (!raw_src) throw std::runtime_error("cannot open model for structural growth");
+    std::unique_ptr<FILE, file_closer> src(raw_src);
+    const auto old_records = read_records(src.get(), {"vstrx", "vstrxrt-x64", "vstrx-interest"});
+    const auto permissions = std::filesystem::status(runtime.model_path).permissions();
+
+    std::vector<uint64_t> new_offsets(layout.tensors.size());
+    std::map<std::string, size_t> tensor_index;
+    for (size_t i = 0; i < layout.tensors.size(); ++i) tensor_index[layout.tensors[i].name] = i;
+    std::vector<size_t> order(layout.tensors.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return layout.tensors[a].offset < layout.tensors[b].offset; });
+    uint64_t cursor = 0;
+    for (size_t idx : order) {
+        auto & tensor = layout.tensors[idx];
+        cursor += uint64_t(-int64_t(cursor)) % layout.alignment;
+        new_offsets[idx] = cursor;
+        cursor += tensor.structural_target ? tensor.new_nbytes : tensor.nbytes;
+    }
+    for (size_t i = 0; i < layout.tensors.size(); ++i) {
+        auto & tensor = layout.tensors[i];
+        for (size_t d = 0; d < tensor.dims.size(); ++d) {
+            write_le64(layout.header.data() + tensor.dim_pos + d * 8, tensor.structural_target ? tensor.new_dims[d] : tensor.dims[d]);
+        }
+        write_le64(layout.header.data() + tensor.offset_pos, new_offsets[i]);
+    }
+    write_le32(layout.header.data() + layout.n_ff_pos, uint32_t(layout.n_ff + growth));
+
+    std::filesystem::path tmp = runtime.model_path;
+    tmp += ".vstrx-structure.tmp";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    FILE * raw_out = fopen(tmp.string().c_str(), "wb");
+    if (!raw_out) throw std::runtime_error("cannot create structural growth artifact");
+    std::unique_ptr<FILE, file_closer> out(raw_out);
+    if (fwrite(layout.header.data(), 1, layout.header.size(), out.get()) != layout.header.size()) {
+        throw std::runtime_error("cannot write structural GGUF header");
+    }
+    cursor = 0;
+    for (size_t idx : order) {
+        auto & tensor = layout.tensors[idx];
+        const uint64_t pad = uint64_t(-int64_t(cursor)) % layout.alignment;
+        for (uint64_t i = 0; i < pad; ++i) {
+            if (fputc(0, out.get()) == EOF) throw std::runtime_error("cannot write tensor alignment");
+        }
+        cursor += pad;
+        if (!tensor.structural_target) {
+            copy_file_bytes(src.get(), out.get(), layout.data_start + tensor.offset, tensor.nbytes);
+            cursor += tensor.nbytes;
+            continue;
+        }
+        std::vector<uint8_t> raw(size_t(tensor.nbytes));
+        if (!read_exact(src.get(), layout.data_start + tensor.offset, raw.data(), raw.size())) {
+            throw std::runtime_error("cannot read feed-forward tensor");
+        }
+        if (tensor.structural_rows) {
+            const int64_t width = int64_t(tensor.dims.front());
+            auto added = make_random_rows(tensor.type, width, int64_t(growth), 0x56535452 + uint64_t(idx));
+            if (fwrite(raw.data(), 1, raw.size(), out.get()) != raw.size() ||
+                fwrite(added.data(), 1, added.size(), out.get()) != added.size()) {
+                throw std::runtime_error("cannot write expanded projection tensor");
+            }
+        } else {
+            const size_t row_bytes = size_t(ggml_row_size(tensor.type, int64_t(tensor.dims.front())));
+            const size_t added_row = size_t(growth / uint64_t(ggml_blck_size(tensor.type)) * ggml_type_size(tensor.type));
+            const int64_t rows = int64_t(tensor.dims.back());
+            const std::vector<uint8_t> zeros(added_row);
+            for (int64_t row = 0; row < rows; ++row) {
+                const uint8_t * begin = raw.data() + row * row_bytes;
+                if (fwrite(begin, 1, row_bytes, out.get()) != row_bytes ||
+                    (!zeros.empty() && fwrite(zeros.data(), 1, zeros.size(), out.get()) != zeros.size())) {
+                    throw std::runtime_error("cannot write expanded output tensor");
+                }
+            }
+        }
+        cursor += tensor.new_nbytes;
+    }
+    const uint64_t tail_pad = uint64_t(-int64_t(cursor)) % layout.alignment;
+    for (uint64_t i = 0; i < tail_pad; ++i) {
+        if (fputc(0, out.get()) == EOF) throw std::runtime_error("cannot write structural tail alignment");
+    }
+    if (fflush(out.get()) != 0) throw std::runtime_error("cannot flush structural artifact");
+#if defined(_WIN32)
+    _commit(_fileno(out.get()));
+#else
+    fsync(fileno(out.get()));
+#endif
+    out.reset();
+    std::filesystem::permissions(tmp, permissions, ec);
+
+    std::set<size_t> preserved;
+    for (const std::string & type : {"vstrx", "vstrxrt-x64", "vstrx-interest"}) {
+        for (size_t i = old_records.size(); i-- > 0;) {
+            if (old_records[i].type == type && !old_records[i].payload.empty()) {
+                preserved.insert(i);
+                break;
+            }
+        }
+    }
+    for (size_t i = 0; i < old_records.size(); ++i) {
+        if (preserved.count(i) != 0) append_record(tmp, old_records[i].type, old_records[i].payload);
+    }
+    json structure = json::object();
+    structure["format"] = "vstrx.structure.v0";
+    structure["kind"] = "feed_forward_neuron_growth";
+    structure["turn"] = runtime.plastic_turn;
+    structure["layers"] = layout.layers;
+    structure["growth_per_layer"] = growth;
+    structure["old_n_ff"] = layout.n_ff;
+    structure["new_n_ff"] = layout.n_ff + growth;
+    structure["behavior"] = "zero-initialized output synapses preserve the prior function";
+    structure["adaptation_history"] = "reset because prior row offsets no longer apply";
+    const std::string dumped = structure.dump();
+    append_record(tmp, "vstrx-structure", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+
+    std::filesystem::rename(tmp, runtime.model_path);
+#if !defined(_WIN32)
+    const std::string dir = runtime.model_path.parent_path().string();
+    const int dfd = open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) {
+        fsync(dfd);
+        close(dfd);
+    }
+#endif
+    runtime.adaptation_records.clear();
+    runtime.adaptations.clear();
+    runtime.interest_record_offset = 0;
+    runtime.interest_record_capacity = 0;
+    std::unique_ptr<FILE, file_closer> rebuilt(fopen(runtime.model_path.string().c_str(), "rb"));
+    if (rebuilt) {
+        const auto rebuilt_records = read_records(rebuilt.get(), {"vstrx-interest"});
+        for (const auto & rec : rebuilt_records) {
+            if (rec.type == "vstrx-interest") {
+                runtime.interest_record_offset = rec.offset;
+                runtime.interest_record_capacity = rec.payload.size();
+            }
+        }
+    }
+    return growth * layout.layers;
+}
+
+std::vector<std::string> load_tokens(const std::filesystem::path & path) {
+    ggml_context * meta_raw = nullptr;
+    gguf_init_params params = {true, &meta_raw};
+    std::unique_ptr<gguf_context, gguf_closer> meta(gguf_init_from_file(path.c_str(), params));
+    std::unique_ptr<ggml_context, ggml_closer> ctx(meta_raw);
+    if (!meta) throw std::runtime_error("cannot parse GGUF metadata");
+    const int kid = gguf_find_key(meta.get(), "tokenizer.ggml.tokens");
+    if (kid < 0 || gguf_get_kv_type(meta.get(), kid) != GGUF_TYPE_ARRAY ||
+        gguf_get_arr_type(meta.get(), kid) != GGUF_TYPE_STRING) {
+        throw std::runtime_error("tokenizer.ggml.tokens not found");
+    }
+    const size_t n = gguf_get_arr_n(meta.get(), kid);
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) out.emplace_back(gguf_get_arr_str(meta.get(), kid, i));
+    return out;
+}
+
+std::string lowercase_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return s;
+}
+
+std::vector<std::string> expand_terms(const std::vector<std::string> & terms) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    for (const auto & term : terms) {
+        if (seen.insert(term).second) out.push_back(term);
+        std::string current;
+        for (unsigned char c : term) {
+            if (std::isalnum(c) || c == '_' || c == '-') current.push_back(char(std::tolower(c)));
+            else {
+                if (!current.empty() && seen.insert(current).second) out.push_back(current);
+                current.clear();
+            }
+        }
+        if (!current.empty() && seen.insert(current).second) out.push_back(current);
+    }
+    return out;
+}
+
+std::vector<int64_t> select_token_rows(const std::vector<std::string> & tokens,
+                                       const std::vector<std::string> & terms,
+                                       int per_term,
+                                       int max_rows) {
+    struct match { int score; int64_t id; };
+    std::vector<int64_t> rows;
+    std::set<int64_t> used;
+    for (const std::string & term_raw : terms) {
+        const std::string term = lowercase_ascii(term_raw);
+        std::vector<match> matches;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            std::string stripped = tokens[i];
+            if (stripped.rfind("\xe2\x96\x81", 0) == 0) stripped.erase(0, 3);
+            while (!stripped.empty() && stripped[0] == ' ') stripped.erase(stripped.begin());
+            const std::string piece = lowercase_ascii(stripped);
+            int score = -1;
+            if (piece == term) score = 0;
+            else if (piece.find(term) != std::string::npos) score = 2;
+            if (score >= 0) matches.push_back({score, int64_t(i)});
+        }
+        std::sort(matches.begin(), matches.end(), [](const match & a, const match & b) {
+            return a.score == b.score ? a.id < b.id : a.score < b.score;
+        });
+        int count = 0;
+        for (const auto & item : matches) {
+            if (used.insert(item.id).second) {
+                rows.push_back(item.id);
+                if (++count >= per_term) break;
+            }
+        }
+    }
+    if (rows.size() > size_t(max_rows)) throw std::runtime_error("too many token rows selected");
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+struct mutation_result {
+    std::string mutation_id;
+    size_t rows = 0;
+    std::string sha_before;
+    std::string sha_after;
+};
+
+float l2norm(const std::vector<float> & v) {
+    double sum = 0;
+    for (float x : v) sum += double(x) * x;
+    return float(std::sqrt(sum));
+}
+
+mutation_result mutate_rows(const std::filesystem::path & path,
+                            const gguf_tensor_info & tensor,
+                            const std::vector<int64_t> & rows,
+                            const std::vector<std::string> & terms,
+                            double alpha,
+                            const std::string & domain,
+                            const std::string & rationale,
+                            const std::string & initiator) {
+    if (rows.empty()) throw std::runtime_error("no rows selected");
+    if (tensor.width <= 0 || tensor.rows <= 0 || tensor.row_bytes == 0) throw std::runtime_error("invalid tensor geometry");
+    const auto * traits = ggml_get_type_traits(tensor.type);
+    const bool f32 = tensor.type == GGML_TYPE_F32;
+    if (!f32 && (!traits || !traits->to_float || !traits->from_float_ref)) {
+        throw std::runtime_error(std::string("unsupported tensor type for mutation: ") + ggml_type_name(tensor.type));
+    }
+    FILE * raw = fopen(path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for mutation");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    std::vector<uint8_t> backup(rows.size() * tensor.row_bytes);
+    std::vector<uint8_t> after(rows.size() * tensor.row_bytes);
+    std::vector<uint8_t> row_raw(tensor.row_bytes);
+    std::vector<float> vals(tensor.width);
+    double max_rel = 0;
+    double min_cos = 1;
+    for (size_t idx = 0; idx < rows.size(); ++idx) {
+        const int64_t row = rows[idx];
+        if (row < 0 || row >= tensor.rows) throw std::runtime_error("selected row outside tensor bounds");
+        const uint64_t offset = tensor.data_offset + uint64_t(row) * tensor.row_bytes;
+        if (!read_exact(f.get(), offset, row_raw.data(), row_raw.size())) throw std::runtime_error("cannot read tensor row");
+        std::copy(row_raw.begin(), row_raw.end(), backup.begin() + idx * tensor.row_bytes);
+        if (f32) std::memcpy(vals.data(), row_raw.data(), std::min(row_raw.size(), vals.size() * sizeof(float)));
+        else traits->to_float(row_raw.data(), vals.data(), tensor.width);
+        for (float x : vals) {
+            if (!std::isfinite(x)) throw std::runtime_error("non-finite tensor value before mutation");
+        }
+        const float norm = l2norm(vals);
+        for (float & x : vals) x *= float(1.0 + alpha);
+        std::vector<uint8_t> new_raw(row_raw.size());
+        if (f32) std::memcpy(new_raw.data(), vals.data(), std::min(new_raw.size(), vals.size() * sizeof(float)));
+        else traits->from_float_ref(vals.data(), new_raw.data(), tensor.width);
+        std::vector<float> rt(tensor.width);
+        if (f32) std::memcpy(rt.data(), new_raw.data(), std::min(new_raw.size(), rt.size() * sizeof(float)));
+        else traits->to_float(new_raw.data(), rt.data(), tensor.width);
+        for (float x : rt) {
+            if (!std::isfinite(x)) throw std::runtime_error("non-finite tensor value after mutation");
+        }
+        double num = 0, den = 0, dot = 0, rtden = 0;
+        for (size_t i = 0; i < vals.size(); ++i) {
+            const double e = double(rt[i]) - vals[i];
+            num += e * e;
+            den += double(vals[i]) * vals[i];
+            dot += double(rt[i]) * vals[i];
+            rtden += double(rt[i]) * rt[i];
+        }
+        const double rel = den > 0 ? std::sqrt(num / den) : 0;
+        const double cos = den > 0 && rtden > 0 ? dot / std::sqrt(den * rtden) : 1.0;
+        max_rel = std::max(max_rel, rel);
+        min_cos = std::min(min_cos, cos);
+        if (rel > 0.20) throw std::runtime_error("mutation requantization error too high");
+        std::copy(new_raw.begin(), new_raw.end(), after.begin() + idx * tensor.row_bytes);
+        (void) norm;
+    }
+    const std::string sha_before = hash_sha256_hex(backup.data(), backup.size());
+    const std::string sha_after = hash_sha256_hex(after.data(), after.size());
+    const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    mutation_result result;
+    result.mutation_id = "vstrx-" + hash_sha256_hex(&now, sizeof(now)).substr(0, 16);
+    result.rows = rows.size();
+    result.sha_before = sha_before;
+    result.sha_after = sha_after;
+    try {
+        for (size_t idx = 0; idx < rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(rows[idx]) * tensor.row_bytes;
+            if (!write_exact(f.get(), offset, after.data() + idx * tensor.row_bytes, tensor.row_bytes)) {
+                throw std::runtime_error("cannot write mutated tensor row");
+            }
+        }
+        if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush tensor mutation");
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+        std::vector<uint8_t> verify(tensor.row_bytes);
+        for (size_t idx = 0; idx < rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(rows[idx]) * tensor.row_bytes;
+            if (!read_exact(f.get(), offset, verify.data(), verify.size()) ||
+                !std::equal(verify.begin(), verify.end(), after.begin() + idx * tensor.row_bytes)) {
+                throw std::runtime_error("mutation write verification failed");
+            }
+        }
+        json record = json::object();
+        record["format"] = "vstrx.mutation.v0";
+        record["id"] = result.mutation_id;
+        record["kind"] = "token_embedding_scale";
+        record["tensor"] = tensor.name;
+        record["rows"] = rows;
+        record["row_width"] = int64_t(tensor.row_bytes);
+        record["terms"] = terms;
+        record["alpha"] = alpha;
+        record["domain"] = domain;
+        record["rationale"] = rationale;
+        record["initiator"] = initiator;
+        record["sha_before"] = sha_before;
+        record["sha_after"] = sha_after;
+        record["numeric"] = json::object();
+        record["numeric"]["max_relative_l2"] = max_rel;
+        record["numeric"]["min_cosine"] = min_cos;
+        record["backup_b64"] = base64::encode(std::string(reinterpret_cast<const char *>(backup.data()), backup.size()));
+        const std::string dumped = record.dump();
+        append_record(path, "vstrx-mutation", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+        return result;
+    } catch (...) {
+        for (size_t idx = 0; idx < rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(rows[idx]) * tensor.row_bytes;
+            write_exact(f.get(), offset, backup.data() + idx * tensor.row_bytes, tensor.row_bytes);
+        }
+        fflush(f.get());
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+        throw;
+    }
+}
+
+json extract_inner_json(const std::string & text) {
+    const size_t first = text.find('{');
+    const size_t last = text.rfind('}');
+    if (first == std::string::npos || last == std::string::npos || last <= first) return json();
+    return parse_json_no_throw(text.substr(first, last - first + 1));
+}
+
+std::string lower_ascii(std::string text) {
+    for (char & c : text) c = char(std::tolower((unsigned char) c));
+    return text;
+}
+
+bool contains_any(const std::string & text, const std::vector<std::string> & needles) {
+    for (const std::string & needle : needles) {
+        if (text.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> ascii_words(const std::string & text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char raw : lower_ascii(text)) {
+        if (std::isalnum((unsigned char) raw)) {
+            cur.push_back(raw);
+        } else if (!cur.empty()) {
+            out.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+bool explicit_adaptation_request(const std::string & user_text) {
+    const std::string lower = lower_ascii(user_text);
+    const bool verb = contains_any(lower, {"adapt", "modif", "optimi", "train", "retrain", "update", "ajust", "entren"});
+    const bool target = contains_any(lower, {"neural", "weight", "embedding", "peso", "red neuronal"});
+    return verb && target;
+}
+
+bool structural_growth_request(const std::string & user_text) {
+    const std::string lower = lower_ascii(user_text);
+    const bool verb = contains_any(lower, {"add", "grow", "create", "expand", "increase", "agreg", "añad", "crea", "expand", "aument"});
+    const bool target = contains_any(lower, {"neuron", "neurona"});
+    return verb && target;
+}
+
+bool implicit_structural_growth(const vstrx_runtime & runtime, const json & structure_cfg) {
+    const uint64_t threshold = uint64_t(json_number(structure_cfg, "implicit_threshold", 5));
+    for (const auto & item : runtime.interests) {
+        if (item.second.count >= threshold && item.second.last_turn == runtime.plastic_turn) return true;
+    }
+    return false;
+}
+
+json explicit_adaptation_plan(const std::string & user_text) {
+    const std::string lower = lower_ascii(user_text);
+    const std::vector<std::string> markers = {
+        " for ", " toward ", " towards ", " to ", " in ", " para ", " hacia ", " sobre ",
+    };
+    size_t at = std::string::npos;
+    size_t marker_len = 0;
+    for (const std::string & marker : markers) {
+        const size_t pos = lower.rfind(marker);
+        if (pos != std::string::npos && (at == std::string::npos || pos > at)) {
+            at = pos;
+            marker_len = marker.size();
+        }
+    }
+    std::string domain_text;
+    if (at != std::string::npos) domain_text = lower.substr(at + marker_len);
+
+    const std::set<std::string> stop = {
+        "please", "por", "favor", "the", "a", "an", "and", "y", "your", "tu", "tus", "my", "mi", "mis",
+        "neural", "weight", "weights", "model", "embedding", "embeddings", "network", "networks",
+    };
+    std::vector<std::string> terms;
+    for (const std::string & word : ascii_words(domain_text)) {
+        if (word.size() < 3 || stop.count(word)) continue;
+        if (std::find(terms.begin(), terms.end(), word) == terms.end()) terms.push_back(word);
+        if (terms.size() >= 4) break;
+    }
+    if (terms.empty()) terms.push_back("general");
+
+    std::string domain = terms[0];
+    for (size_t i = 1; i < terms.size(); ++i) domain += "-" + terms[i];
+    json plan = json::object();
+    plan["mutate"] = true;
+    plan["domain"] = domain;
+    plan["terms"] = json::array();
+    for (const std::string & term : terms) plan["terms"].push_back(term);
+    plan["alpha"] = 0.01;
+    plan["rationale"] = "explicit user adaptation request";
+    return plan;
+}
+
+const std::set<std::string> & interest_stopwords() {
+    static const std::set<std::string> stop = {
+        "about", "after", "again", "also", "and", "are", "because", "been", "before", "being", "but", "can", "could",
+        "did", "do", "does", "for", "from", "give", "have", "hello", "help", "here", "how", "into", "is", "it", "its",
+        "just", "know", "learn", "like", "make", "me", "more", "need", "not", "now", "okay", "please", "really", "say",
+        "reply", "sentence", "sentences", "short", "should", "tell", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "too",
+        "use", "user", "want", "was", "we", "what", "when", "where", "which", "why", "will", "with", "would", "you", "your",
+        "acerca", "ahora", "asi", "como", "con", "cuando", "de", "del", "desde", "donde", "el", "ella", "ellos", "en", "es",
+        "esa", "ese", "eso", "esta", "este", "esto", "favor", "hacer", "hola", "la", "las", "lo", "los", "mas", "me", "mi",
+        "mis", "muy", "no", "nos", "para", "pero", "podes", "por", "porque", "puedes", "que", "quiero", "quieres", "se",
+        "si", "sobre", "su", "sus", "te", "tu", "tus", "un", "una", "vos", "y", "ya",
+        "adapt", "adaptar", "embedding", "embeddings", "model", "neural", "neuron", "neurons", "network", "networks", "peso", "pesos",
+        "plasticity", "red", "weight", "weights",
+    };
+    return stop;
+}
+
+std::vector<std::string> interest_terms(const std::string & user_text, size_t max_terms = 6) {
+    std::vector<std::string> out;
+    for (const std::string & word : ascii_words(user_text)) {
+        if (word.size() < 4 || interest_stopwords().count(word)) continue;
+        if (std::find(out.begin(), out.end(), word) == out.end()) out.push_back(word);
+        if (out.size() >= max_terms) break;
+    }
+    return out;
+}
+
+void append_interest_state(vstrx_runtime & runtime) {
+    json state = json::object();
+    state["format"] = "vstrx.interest.v0";
+    state["turn"] = runtime.plastic_turn;
+    state["last_mutation_turn"] = runtime.last_mutation_turn;
+    state["interests"] = json::array();
+    for (const auto & item : runtime.interests) {
+        state["interests"].push_back({
+            {"term", item.first},
+            {"count", item.second.count},
+            {"last_turn", item.second.last_turn},
+        });
+    }
+    std::string dumped = state.dump();
+    if (runtime.interest_record_offset != 0 && runtime.interest_record_capacity >= dumped.size()) {
+        dumped.resize(runtime.interest_record_capacity, ' ');
+        FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+        if (!raw) throw std::runtime_error("cannot open model for interest memory update");
+        std::unique_ptr<FILE, file_closer> f(raw);
+        const auto digest = hash_sha256(dumped.data(), dumped.size());
+        if (!write_exact(f.get(), runtime.interest_record_offset + 40, digest.data(), digest.size()) ||
+            !write_exact(f.get(), runtime.interest_record_offset + REC_HDR_SIZE, dumped.data(), dumped.size())) {
+            throw std::runtime_error("cannot update fixed interest memory record");
+        }
+        if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush interest memory");
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+        return;
+    }
+    append_record(runtime.model_path, "vstrx-interest", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+}
+
+void update_interests(vstrx_runtime & runtime, const std::string & user_text) {
+    ++runtime.plastic_turn;
+    const auto terms = interest_terms(user_text);
+    for (const std::string & term : terms) {
+        auto & info = runtime.interests[term];
+        ++info.count;
+        info.last_turn = runtime.plastic_turn;
+    }
+    if (!terms.empty()) append_interest_state(runtime);
+}
+
+json implicit_adaptation_plan(vstrx_runtime & runtime, const json & mutation_cfg) {
+    const uint64_t threshold = uint64_t(json_number(mutation_cfg, "repeat_threshold", 2));
+    const uint64_t max_domain = uint64_t(json_number(mutation_cfg, "max_domain_adaptations", 3));
+    struct candidate {
+        std::string term;
+        vstrx_interest info;
+    };
+    std::vector<candidate> candidates;
+    for (const auto & item : runtime.interests) {
+        if (item.second.count >= threshold && item.second.last_turn == runtime.plastic_turn) {
+            candidates.push_back({item.first, item.second});
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const candidate & a, const candidate & b) {
+        if (a.info.count != b.info.count) return a.info.count > b.info.count;
+        return a.info.last_turn > b.info.last_turn;
+    });
+    if (candidates.empty()) return json();
+
+    std::vector<std::string> terms;
+    for (const auto & item : candidates) {
+        terms.push_back(item.term);
+        if (terms.size() >= 3) break;
+    }
+    const std::string domain = terms.front();
+    if (runtime.adaptations[domain] >= max_domain) return json();
+
+    const double alpha_min = json_number(mutation_cfg, "alpha_min", 0.002);
+    const double alpha_max = json_number(mutation_cfg, "alpha_max", 0.03);
+    const double repeat_boost = std::min<double>(0.006, 0.002 * double(candidates.front().info.count - threshold));
+    json plan = json::object();
+    plan["mutate"] = true;
+    plan["domain"] = domain;
+    plan["terms"] = terms;
+    plan["alpha"] = std::clamp(0.004 + repeat_boost, alpha_min, alpha_max);
+    plan["rationale"] = "repeated implicit user interest";
+    return plan;
+}
+
+std::vector<int64_t> json_i64s(const json & j, const std::string & key) {
+    std::vector<int64_t> out;
+    if (!j.contains(key) || !j.at(key).is_array()) return out;
+    for (const auto & item : j.at(key)) {
+        if (item.is_number_integer()) out.push_back(item.get<int64_t>());
+    }
+    return out;
+}
+
+void restore_adaptation(vstrx_runtime & runtime, vstrx_adaptation_state & adaptation, uint64_t idle_turns) {
+    const auto tensor = find_tensor(runtime.model_path, adaptation.tensor);
+    if (adaptation.rows.empty() || adaptation.backup.size() != adaptation.rows.size() * tensor.row_bytes) {
+        throw std::runtime_error("invalid adaptation backup geometry");
+    }
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for synaptic pruning");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    std::vector<uint8_t> current(adaptation.backup.size());
+    std::vector<uint8_t> row(tensor.row_bytes);
+    for (size_t idx = 0; idx < adaptation.rows.size(); ++idx) {
+        const uint64_t offset = tensor.data_offset + uint64_t(adaptation.rows[idx]) * tensor.row_bytes;
+        if (!read_exact(f.get(), offset, row.data(), row.size())) throw std::runtime_error("cannot read rows before pruning");
+        std::copy(row.begin(), row.end(), current.begin() + idx * tensor.row_bytes);
+    }
+    try {
+        for (size_t idx = 0; idx < adaptation.rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(adaptation.rows[idx]) * tensor.row_bytes;
+            if (!write_exact(f.get(), offset, adaptation.backup.data() + idx * tensor.row_bytes, tensor.row_bytes)) {
+                throw std::runtime_error("cannot prune tensor row");
+            }
+        }
+        if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush synaptic pruning");
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+        std::vector<uint8_t> verify(tensor.row_bytes);
+        for (size_t idx = 0; idx < adaptation.rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(adaptation.rows[idx]) * tensor.row_bytes;
+            if (!read_exact(f.get(), offset, verify.data(), verify.size()) ||
+                !std::equal(verify.begin(), verify.end(), adaptation.backup.begin() + idx * tensor.row_bytes)) {
+                throw std::runtime_error("synaptic pruning verification failed");
+            }
+        }
+    } catch (...) {
+        for (size_t idx = 0; idx < adaptation.rows.size(); ++idx) {
+            const uint64_t offset = tensor.data_offset + uint64_t(adaptation.rows[idx]) * tensor.row_bytes;
+            write_exact(f.get(), offset, current.data() + idx * tensor.row_bytes, tensor.row_bytes);
+        }
+        fflush(f.get());
+        throw;
+    }
+
+    json record = json::object();
+    record["format"] = "vstrx.prune.v0";
+    record["mutation_id"] = adaptation.id;
+    record["domain"] = adaptation.domain;
+    record["idle_turns"] = idle_turns;
+    record["reason"] = "inactive adaptation pruned with byte-exact backup restoration";
+    const std::string dumped = record.dump();
+    append_record(runtime.model_path, "vstrx-prune", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+    adaptation.active = false;
+    if (runtime.adaptations[adaptation.domain] > 0) --runtime.adaptations[adaptation.domain];
+}
+
+std::string prune_inactive_adaptations(vstrx_runtime & runtime, const json & mutation_cfg) {
+    const uint64_t prune_after = uint64_t(json_number(mutation_cfg, "prune_after_turns", 6));
+    if (prune_after == 0) return "";
+    for (auto it = runtime.adaptation_records.rbegin(); it != runtime.adaptation_records.rend(); ++it) {
+        if (!it->active) continue;
+        uint64_t last_seen = 0;
+        for (const std::string & term : it->terms) {
+            const auto found = runtime.interests.find(term);
+            if (found != runtime.interests.end()) last_seen = std::max(last_seen, found->second.last_turn);
+        }
+        const uint64_t idle = last_seen == 0 || runtime.plastic_turn < last_seen ? runtime.plastic_turn : runtime.plastic_turn - last_seen;
+        if (idle < prune_after) continue;
+        restore_adaptation(runtime, *it, idle);
+        return it->id;
+    }
+    return "";
+}
+
+} // namespace
+
+bool vstrx_runtime::load(const std::string & path, std::string & error) {
+    try {
+        model_path = std::filesystem::absolute(path);
+        std::unique_ptr<FILE, file_closer> f(fopen(model_path.string().c_str(), "rb"));
+        if (!f) throw std::runtime_error("cannot open model file");
+        const auto records = read_records(f.get(), {"vstrx", "vstrx-interest", "vstrx-mutation", "vstrx-prune", "vstrx-structure"});
+        const auto it = std::find_if(records.rbegin(), records.rend(), [](const visitor_record & rec) {
+            return rec.type == "vstrx";
+        });
+        if (it == records.rend()) return false;
+        program = parse_json_no_throw(std::string(reinterpret_cast<const char *>(it->payload.data()), it->payload.size()));
+        if (program.is_discarded() || json_string(program, "format") != "vstrx.program.v0") {
+            throw std::runtime_error("invalid vstrx program");
+        }
+        std::set<std::string> pruned_ids;
+        for (const auto & rec : records) {
+            if (rec.type != "vstrx-prune") continue;
+            const json prune = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+            if (!prune.is_discarded()) pruned_ids.insert(json_string(prune, "mutation_id"));
+        }
+        for (const auto & rec : records) {
+            if (rec.type == "vstrx-interest") {
+                interest_record_offset = rec.offset;
+                interest_record_capacity = rec.payload.size();
+                const json state = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+                if (state.is_discarded() || json_string(state, "format") != "vstrx.interest.v0") continue;
+                plastic_turn = std::max<uint64_t>(plastic_turn, uint64_t(json_number(state, "turn", 0)));
+                last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", last_mutation_turn));
+                interests.clear();
+                if (state.contains("interests") && state.at("interests").is_array()) {
+                    for (const auto & item : state.at("interests")) {
+                        const std::string term = json_string(item, "term");
+                        if (term.empty()) continue;
+                        interests[term] = {
+                            uint64_t(json_number(item, "count", 0)),
+                            uint64_t(json_number(item, "last_turn", 0)),
+                        };
+                    }
+                }
+            } else if (rec.type == "vstrx-structure") {
+                const json structure = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+                if (!structure.is_discarded() && json_string(structure, "format") == "vstrx.structure.v0") ++structure_generations;
+            } else if (rec.type == "vstrx-mutation") {
+                const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+                if (mutation.is_discarded()) continue;
+                vstrx_adaptation_state adaptation;
+                adaptation.id = json_string(mutation, "id");
+                adaptation.domain = json_string(mutation, "domain");
+                adaptation.tensor = json_string(mutation, "tensor");
+                adaptation.rows = json_i64s(mutation, "rows");
+                adaptation.terms = json_strings(mutation, "terms");
+                adaptation.active = !adaptation.id.empty() && pruned_ids.count(adaptation.id) == 0;
+                const std::string backup_b64 = json_string(mutation, "backup_b64");
+                if (!backup_b64.empty()) {
+                    const std::string decoded = base64::decode(backup_b64);
+                    adaptation.backup.assign(decoded.begin(), decoded.end());
+                }
+                adaptation_records.push_back(std::move(adaptation));
+                const std::string domain = adaptation_records.back().domain;
+                if (!domain.empty() && adaptation_records.back().active) ++adaptations[domain];
+            }
+        }
+        return true;
+    } catch (const std::exception & e) {
+        error = e.what();
+        return false;
+    }
+}
+
+vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
+                                    const std::function<json(const json &)> & probe_model,
+                                    const std::function<bool()> & stop_model,
+                                    const std::function<bool()> & restart_model,
+                                    std::string & error) {
+    vstrx_result out;
+    out.active = true;
+    try {
+        const auto ops = program.value("ops", json::array());
+        if (!ops.is_array() || ops.empty()) {
+            out.message = "vstrx program has no ops";
+            return out;
+        }
+        const json & op = ops.at(0);
+        model_file_lock write_lock(model_path);
+        update_interests(*this, user_text);
+        const json mutation_cfg = op.value("mutation", json::object());
+        const std::string pruned_id = prune_inactive_adaptations(*this, mutation_cfg);
+        if (!pruned_id.empty()) {
+            out.message = "vstrx pruned inactive adaptation " + pruned_id;
+            return out;
+        }
+        const int cooldown = int(json_number(op, "cooldown_turns", 0));
+        if (last_mutation_turn != 0 && plastic_turn - last_mutation_turn < uint64_t(cooldown)) {
+            out.message = "vstrx cooldown";
+            return out;
+        }
+        const json structure_cfg = op.value("structure", json::object());
+        const uint64_t max_generations = uint64_t(json_number(structure_cfg, "max_generations", 1));
+        if (json_bool(structure_cfg, "enabled", false) && structure_generations < max_generations &&
+            (structural_growth_request(user_text) || implicit_structural_growth(*this, structure_cfg))) {
+            const uint64_t growth = uint64_t(json_number(structure_cfg, "growth", 256));
+            const uint64_t added = grow_feed_forward_neurons(*this, growth);
+            ++structure_generations;
+            last_mutation_turn = plastic_turn;
+            append_interest_state(*this);
+            out.mutated = true;
+            out.message = "vstrx grew " + std::to_string(added) + " feed-forward neurons";
+            return out;
+        }
+        json planner_body = json::object();
+        planner_body["messages"] = json::array();
+        planner_body["messages"].push_back({
+            {"role", "system"},
+            {"content", json_string(op, "planner_system")}
+        });
+        planner_body["messages"].push_back({
+            {"role", "user"},
+            {"content", user_text}
+        });
+        planner_body["temperature"] = 0;
+        planner_body["max_tokens"] = 256;
+        planner_body["n_predict"] = 256;
+        planner_body["stream"] = false;
+        json plan;
+        std::string content;
+        if (explicit_adaptation_request(user_text)) {
+            plan = explicit_adaptation_plan(user_text);
+            content = "explicit adaptation gate";
+        } else {
+            plan = implicit_adaptation_plan(*this, mutation_cfg);
+            if (!plan.is_null()) {
+                content = "implicit interest plasticity";
+            } else if (json_bool(op, "planner_enabled", false)) {
+                const json response = probe_model(planner_body);
+                content = response.at("choices").at(0).at("message").at("content").get<std::string>();
+                plan = extract_inner_json(content);
+            } else {
+                content = "no plasticity trigger";
+            }
+        }
+        if (plan.is_discarded() || !json_bool(plan, "mutate")) {
+            ++turns_since_mutation;
+            out.message = "vstrx planner: " + content.substr(0, 180);
+            return out;
+        }
+        std::vector<std::string> terms = json_strings(plan, "terms");
+        if (terms.empty()) terms = json_strings(mutation_cfg, "fallback_terms");
+        if (terms.empty()) {
+            ++turns_since_mutation;
+            out.message = "vstrx planner returned no terms";
+            return out;
+        }
+        const std::string tensor_name = json_string(plan, "tensor", json_string(mutation_cfg, "tensor", "token_embd.weight"));
+        const double alpha_min = json_number(mutation_cfg, "alpha_min", 0.002);
+        const double alpha_max = json_number(mutation_cfg, "alpha_max", 0.03);
+        const double alpha = std::clamp(json_number(plan, "alpha", json_number(mutation_cfg, "alpha", 0.01)), alpha_min, alpha_max);
+        if (tensor_name != json_string(mutation_cfg, "tensor", "token_embd.weight")) {
+            throw std::runtime_error("planner tensor is not whitelisted");
+        }
+        if (tokenizer_tokens.empty()) tokenizer_tokens = load_tokens(model_path);
+        terms = expand_terms(terms);
+        const auto rows = select_token_rows(tokenizer_tokens, terms,
+            int(json_number(mutation_cfg, "per_term", 2)),
+            int(json_number(mutation_cfg, "max_rows", 12)));
+        if (rows.empty()) {
+            ++turns_since_mutation;
+            out.message = "vstrx no token rows";
+            return out;
+        }
+        if (!stop_model()) throw std::runtime_error("could not suspend model for plasticity window");
+        const auto tensor = find_tensor(model_path, tensor_name);
+        const auto mutated = mutate_rows(model_path, tensor, rows, terms, alpha,
+            json_string(plan, "domain"), json_string(plan, "rationale"), "vstrx-vm");
+        if (!restart_model()) throw std::runtime_error("could not reload model after mutation");
+        turns_since_mutation = 0;
+        last_mutation_turn = plastic_turn;
+        ++adaptations[json_string(plan, "domain")];
+        append_interest_state(*this);
+        out.mutated = true;
+        out.mutation_id = mutated.mutation_id;
+        out.message = "vstrx mutated " + std::to_string(mutated.rows) + " rows";
+        return out;
+    } catch (const std::exception & e) {
+        error = e.what();
+        try { restart_model(); } catch (...) {}
+        return out;
+    }
+}

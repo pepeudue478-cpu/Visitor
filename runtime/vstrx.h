@@ -1,0 +1,56 @@
+#pragma once
+
+#include <nlohmann/json.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+using vstrx_json = nlohmann::json;
+
+struct vstrx_result {
+    bool active = false;
+    bool mutated = false;
+    std::string message;
+    std::string mutation_id;
+};
+
+struct vstrx_interest {
+    uint64_t count = 0;
+    uint64_t last_turn = 0;
+};
+
+struct vstrx_adaptation_state {
+    std::string id;
+    std::string domain;
+    std::string tensor;
+    std::vector<int64_t> rows;
+    std::vector<std::string> terms;
+    std::vector<uint8_t> backup;
+    bool active = true;
+};
+
+struct vstrx_runtime {
+    std::filesystem::path model_path;
+    vstrx_json program;
+    std::vector<std::string> tokenizer_tokens;
+    uint64_t turns_since_mutation = UINT64_MAX;
+    uint64_t plastic_turn = 0;
+    uint64_t last_mutation_turn = 0;
+    uint64_t interest_record_offset = 0;
+    size_t interest_record_capacity = 0;
+    uint64_t structure_generations = 0;
+    std::map<std::string, vstrx_interest> interests;
+    std::map<std::string, uint64_t> adaptations;
+    std::vector<vstrx_adaptation_state> adaptation_records;
+
+    bool load(const std::string & path, std::string & error);
+    vstrx_result post_turn(const std::string & user_text,
+                           const std::function<vstrx_json(const vstrx_json &)> & probe_model,
+                           const std::function<bool()> & stop_model,
+                           const std::function<bool()> & restart_model,
+                           std::string & error);
+};

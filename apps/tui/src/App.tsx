@@ -254,6 +254,14 @@ async function runInjection(
   setStep(0)
   patchTelemetry({detail: 'checking GGUF magic and source metadata'})
   await assertGguf(selected.path)
+  if (path.resolve(selected.path) === path.resolve(outputPath)) {
+    throw new Error('source already carries the Visitor output name; choose the original GGUF')
+  }
+  const preInspected = await runVisitor(['inspect', selected.path])
+  const preInspectData = JSON.parse(preInspected.stdout) as {visitor_records?: number}
+  if ((preInspectData.visitor_records ?? 0) > 0) {
+    throw new Error('source already contains Visitor records')
+  }
   const sourceInfo = await stat(selected.path)
   patchTelemetry({totalBytes: sourceInfo.size, detail: 'source artifact is a valid GGUF container'})
 
@@ -431,6 +439,7 @@ function App() {
           const info = await stat(chosen)
           if (!info.isFile()) throw new Error('not a file')
           setSelected(inferModel(chosen, formatSize(info.size)))
+          setNotice('')
           setScreen('details')
         } catch {
           setNotice('That file does not exist or cannot be read.')
@@ -474,6 +483,7 @@ function App() {
             } catch {
               setSelected(inferModel(chosen))
             }
+            setNotice('')
             setScreen('details')
           } else {
             setManualPath('')

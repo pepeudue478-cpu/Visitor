@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 
 missing=()
-for cmd in python3 node npm git curl tar g++ make readelf patch; do need "$cmd"; done
+for cmd in python3 node npm git curl tar g++ make readelf; do need "$cmd"; done
 if ((${#missing[@]})); then
   printf '[visitor] missing build requirements: %s\n' "${missing[*]}" >&2
   printf '[visitor] install them with your system package manager, then rerun install.sh.\n' >&2
@@ -58,13 +58,7 @@ curl -L --fail --retry 3 -o "$WORKDIR/llama.cpp.tar.gz" \
 mkdir -p "$WORKDIR/llama.cpp"
 tar -xzf "$WORKDIR/llama.cpp.tar.gz" -C "$WORKDIR/llama.cpp" --strip-components=1
 
-log "applying Visitor integration patch"
-(
-  cd "$WORKDIR/llama.cpp"
-  patch -p1 < "$PREFIX/patches/llama-vstrx.patch" >/dev/null
-)
-
-log "building llama.cpp runtime"
+log "building stock llama.cpp runtime"
 "$CMAKE_BIN" -S "$WORKDIR/llama.cpp" -B "$WORKDIR/llama-build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON \
