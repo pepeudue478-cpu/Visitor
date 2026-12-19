@@ -1525,7 +1525,10 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         }
     }
     if (homeostasis > 0 && !output_directions.empty() && !up_directions_shared.empty()) {
-        const auto & vdir_raw = output_directions.front();
+        // feedback uses the value token's own embedding direction (index 1+: the probed
+        // sentence direction leads at index 0) because what actually enters the hidden
+        // state after generation is the generated token's embedding, not the probe frame
+        const auto & vdir_raw = output_directions.size() > 1 ? output_directions[1] : output_directions.front();
         if (vdir_raw.size() == size_t(token_tensor.width)) {
             std::vector<float> vdir = vdir_raw;
             if (outnorm.size() == vdir.size()) {
@@ -1743,10 +1746,11 @@ std::string select_memory_value_term(const std::vector<std::string> & content_te
     std::string best_value = content_terms.back();
     const std::string lower_fact = lowercase_ascii(fact_text);
     for (const auto & term : content_terms) {
-        if (term.size() < 3 || memory_is_nonvalue(term)) continue;
+        if (memory_is_nonvalue(term)) continue;
         bool numeric = true;
         for (unsigned char ch : term) if (!std::isdigit(ch)) { numeric = false; break; }
-        if (numeric) { best_value = term; break; }
+        if (numeric && !term.empty()) { best_value = term; break; }
+        if (term.size() < 3) continue;
         const size_t pos = lower_fact.find(term);
         if (pos != std::string::npos && pos < fact_text.size() && std::isupper((unsigned char)fact_text[pos]) && pos > 0) {
             best_value = fact_text.substr(pos, term.size()); break;
@@ -1755,7 +1759,10 @@ std::string select_memory_value_term(const std::vector<std::string> & content_te
     if (best_value == content_terms.back() || memory_is_nonvalue(best_value)) {
         size_t best_count = 0;
         for (const auto & term : content_terms) {
-            if (term.size() < 3 || memory_is_nonvalue(term)) continue;
+            if (memory_is_nonvalue(term)) continue;
+            bool numeric2 = true;
+            for (unsigned char ch : term) if (!std::isdigit(ch)) { numeric2 = false; break; }
+            if (term.size() < 3 && !numeric2) continue;
             size_t count = 0, pos = 0;
             while ((pos = lower_fact.find(term, pos)) != std::string::npos) { ++count; pos += term.size(); }
             const bool preceded_by_is = lower_fact.find(" is " + term) != std::string::npos || lower_fact.find(" named " + term) != std::string::npos || lower_fact.find(" called " + term) != std::string::npos;
@@ -1782,6 +1789,10 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         const std::string key = memory_fact_key(content_terms);
         const std::string value_term = select_memory_value_term(content_terms, fact_text);
+        if (value_term.empty() || memory_is_nonvalue(value_term)) {
+            error = "memory write rejected: no durable content term extracted";
+            return false;
+        }
         // consolidation by repetition: a fact whose value term matches an existing memory
         // is the same fact restated; strengthen its slots instead of writing a duplicate
         if (!value_term.empty()) {
@@ -2733,6 +2744,27 @@ memory_fact extract_memory_fact(const std::string & user_text) {
     if (punct != std::string::npos) fact.resize(punct);
     fact = fact.size() > 220 ? fact.substr(0, 220) : fact;
     auto terms = interest_terms(fact, 4);
+    // digit sequences are valid memory content (lucky numbers, ages, dates) but
+    // interest_terms keeps alphabetic tokens of length 4+
+    {
+        std::string cur;
+        for (char ch : fact) {
+            if (std::isdigit((unsigned char)ch)) cur.push_back(ch);
+            else {
+                if (cur.size() >= 2) {
+                    bool have = false;
+                    for (const auto & t : terms) if (t == cur) { have = true; break; }
+                    if (!have) terms.push_back(cur);
+                }
+                cur.clear();
+            }
+        }
+        if (cur.size() >= 2) {
+            bool have = false;
+            for (const auto & t : terms) if (t == cur) { have = true; break; }
+            if (!have) terms.push_back(cur);
+        }
+    }
     if (terms.empty()) return out;
     out.present = true;
     out.explicit_memory = is_explicit;
@@ -3289,8 +3321,22 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                     std::vector<uint64_t> zeroed_slots;
                     if (forget_fact.present && !forget_fact.terms.empty()) {
                         const std::string fkey = memory_fact_key(forget_fact.terms);
+                        const std::string fvalue = select_memory_value_term(forget_fact.terms, user_text);
                         for (size_t fi = 0; fi < memory_fact_keys.size(); ++fi) {
-                            if (memory_fact_keys[fi] == fkey && fi < memory_fact_slots.size()) {
+                            if (memory_fact_keys[fi].empty() || fi >= memory_fact_slots.size()) continue;
+                            // match exact keys, or the same value term: "forget my favorite drink"
+                            // extracts different surface terms than the original fact but is
+                            // about the same memory
+                            bool match = memory_fact_keys[fi] == fkey;
+                            if (!match && !fvalue.empty() && fi < memory_fact_values.size() && memory_fact_values[fi] == fvalue) match = true;
+                            if (!match) {
+                                // topic-term overlap: the forget request names a term stored in the key
+                                for (const auto & t : forget_fact.terms) {
+                                    if (t.size() < 4) continue;
+                                    if (memory_fact_keys[fi].find(t) != std::string::npos) { match = true; break; }
+                                }
+                            }
+                            if (match) {
                                 zero_ffn_rows(*this, memory_fact_slots[fi], 8);
                                 zeroed_slots.push_back(memory_fact_slots[fi]);
                                 memory_fact_keys[fi].clear();
