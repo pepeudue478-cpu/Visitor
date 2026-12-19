@@ -1776,7 +1776,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             if (runtime.memory_fact_keys[fi] != key) continue;
             if (fi < runtime.memory_fact_slots.size()) {
                 const uint64_t existing_start = runtime.memory_fact_slots[fi];
-                const double factor = 1.4;
+                const double factor = 1.2;
                 const uint64_t scaled = reinforce_memory_slots(runtime, existing_start, 8, factor);
                 json crecord = json::object();
                 crecord["format"] = "vstrx.memory-consolidate.v0";
