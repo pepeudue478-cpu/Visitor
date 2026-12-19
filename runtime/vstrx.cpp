@@ -1768,6 +1768,7 @@ bool explicit_adaptation_request(const std::string & user_text) {
 
 bool adaptation_reversal_request(const std::string & user_text) {
     const std::string lower = lower_ascii(user_text);
+    if (contains_any(lower, {"forget that", "forget it", "forget what", "olvidate de", "olvidalo", "olvidar eso"})) return true;
     const bool verb = contains_any(lower, {"undo", "revert", "rollback", "deshac", "revert"});
     const bool target = contains_any(lower, {"adaptation", "mutation", "plasticity", "weight change", "adaptaci", "mutaci", "plasticidad"});
     return verb && target;
@@ -1962,6 +1963,64 @@ memory_fact extract_memory_fact(const std::string & user_text) {
     out.fact = fact;
     out.terms = terms;
     return out;
+}
+
+bool possible_personal_content(const std::string & user_text) {
+    const std::string lower = " " + lower_ascii(user_text) + " ";
+    static const char * markers[] = {
+        " i ", " i'm ", " im ", " my ", " me ", " mine ", " yo ", " mi ", " mis ", " soy ", " conmigo",
+    };
+    for (const char * marker : markers) {
+        if (lower.find(marker) != std::string::npos) return true;
+    }
+    return false;
+}
+
+const char * default_memory_system =
+    "You are the memory encoder of a self-modifying model. Analyze only the latest user message. "
+    "Decide whether it contains a durable personal fact about the user worth remembering. "
+    "Memories include: preferences, likes and dislikes, identity and biographical details (where they grew up, "
+    "where they live, their work, their language), relationships, projects, habits, constraints, and possessions. "
+    "Small talk, questions, and one-off requests are not memories. "
+    "Examples: 'Me crie en Montevideo' -> remember true with terms montevideo. "
+    "'I use vim for everything' -> remember true with terms vim. 'Hello how are you' -> remember false. "
+    "Return exactly one JSON object and no prose, no code fence: "
+    "{\"remember\":false} or "
+    "{\"remember\":true,\"terms\":[\"exact-token\"],\"fact\":\"short restated fact\",\"importance\":0.8}. "
+    "Use 1-4 exact lowercase English tokenizer terms that would trigger this memory when the topic appears again.";
+
+json model_memory_extraction(const std::function<json(const json &)> & probe_model,
+                             const json & op,
+                             const std::string & user_text) {
+    json body = json::object();
+    body["messages"] = json::array();
+    body["messages"].push_back({
+        {"role", "system"},
+        {"content", json_string(op, "memory_system", default_memory_system)}
+    });
+    body["messages"].push_back({{"role", "user"}, {"content", user_text}});
+    body["max_tokens"] = 160;
+    body["n_predict"] = 160;
+    const json response = probe_model(body);
+    if (!response.contains("choices")) return json();
+    const std::string content = response.at("choices").at(0).at("message").at("content").get<std::string>();
+    const json extracted = extract_inner_json(content);
+    if (extracted.is_discarded() || extracted.is_null()) return json();
+    if (!json_bool(extracted, "remember", false)) return json();
+    std::vector<std::string> terms = json_strings(extracted, "terms");
+    if (terms.empty()) return json();
+    while (terms.size() > 4) terms.pop_back();
+    json plan = json::object();
+    plan["mutate"] = true;
+    plan["domain"] = "memory-" + terms.front();
+    plan["terms"] = json::array();
+    for (const std::string & term : terms) plan["terms"].push_back(term);
+    const double importance = std::clamp(json_number(extracted, "importance", 0.6), 0.2, 1.0);
+    plan["alpha"] = 0.004 + importance * 0.014;
+    std::string rationale = "user memory write: " + json_string(extracted, "fact", user_text.substr(0, 120));
+    if (rationale.size() > 170) rationale.resize(170);
+    plan["rationale"] = rationale;
+    return plan;
 }
 
 json memory_adaptation_plan(const memory_fact & fact) {
@@ -2522,7 +2581,23 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 plan = json();
                 content = "memory already consolidated";
             }
-        } else {
+        } else if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune &&
+                   json_bool(op, "memory_enabled", true) &&
+                   possible_personal_content(user_text)) {
+            plan = model_memory_extraction(probe_model, op, user_text);
+            if (!plan.is_null()) {
+                const uint64_t max_domain = uint64_t(json_number(mutation_cfg, "max_domain_adaptations", 3));
+                if (adaptations[json_string(plan, "domain")] >= max_domain) {
+                    plan = json();
+                    content = "memory already consolidated";
+                } else {
+                    content = "model-driven neural memory write";
+                }
+            } else {
+                content = "no durable memory found";
+            }
+        }
+        if (plan.is_null() && content.empty()) {
             plan = implicit_adaptation_plan(*this, mutation_cfg);
             if (!plan.is_null()) {
                 content = "implicit interest plasticity";

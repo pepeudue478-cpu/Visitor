@@ -151,6 +151,20 @@ def vstrx_program() -> bytes:
                 "Do not include neural or weights merely because the instruction mentions them. "
                 "Use 1-4 exact English tokenizer terms; never invent rare spellings."
             ),
+            "memory_system": (
+                "You are the memory encoder of a self-modifying model. Analyze only the latest user message. "
+                "Decide whether it contains a durable personal fact about the user worth remembering. "
+                "Memories include: preferences, likes and dislikes, identity and biographical details (where they grew up, "
+                "where they live, their work, their language), relationships, projects, habits, constraints, and possessions. "
+                "Small talk, questions, and one-off requests are not memories. "
+                "Examples: 'Me crie en Montevideo' -> remember true with terms montevideo. "
+                "'I use vim for everything' -> remember true with terms vim. 'Hello how are you' -> remember false. "
+                "Return exactly one JSON object and no prose, no code fence: "
+                "{\"remember\":false} or "
+                "{\"remember\":true,\"terms\":[\"exact-token\"],\"fact\":\"short restated fact\",\"importance\":0.8}. "
+                "Use 1-4 exact lowercase English tokenizer terms that would trigger this memory when the topic appears again."
+            ),
+
             "structure": {
                 "enabled": True,
                 "growth": 256,
