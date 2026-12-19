@@ -169,8 +169,6 @@ bool g_busy = false;
 std::deque<pending_turn> g_turns;
 vstrx_runtime g_vstrx;
 thread_local bool t_inside_vstrx = false;
-thread_local llama_model * t_fresh_probe_model = nullptr;
-thread_local std::string t_fresh_probe_path;
 
 void prune_turns_locked() {
     const auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(120);
@@ -390,14 +388,7 @@ vstrx_json probe_model(const vstrx_json & body) {
             std::lock_guard<std::mutex> lock(g_mutex);
             path = g_model_path;
         }
-        if (t_fresh_probe_model && t_fresh_probe_path == path) {
-            model = t_fresh_probe_model;
-        } else {
-            if (t_fresh_probe_model && real_model_free()) real_model_free()(t_fresh_probe_model);
-            t_fresh_probe_model = load_fresh_model(path);
-            t_fresh_probe_path = t_fresh_probe_model ? path : "";
-            model = t_fresh_probe_model;
-        }
+        model = load_fresh_model(path);
     } else {
         std::lock_guard<std::mutex> lock(g_mutex);
         model = g_model;
@@ -405,6 +396,7 @@ vstrx_json probe_model(const vstrx_json & body) {
     bool raw_prompt = false;
     if (body.contains("raw_prompt") && body.at("raw_prompt").is_boolean()) raw_prompt = body.at("raw_prompt").get<bool>();
     const std::string content = run_model_json(model, system, user, raw_prompt);
+    if (fresh_model && model && real_model_free()) real_model_free()(model);
     vstrx_json out = vstrx_json::object();
     out["choices"] = vstrx_json::array({{
         {"message", {
@@ -471,12 +463,6 @@ void debug_turn_tokens(const pending_turn & turn) {
     fprintf(stderr, "\n");
 }
 
-void clear_fresh_probe_model() {
-    if (t_fresh_probe_model && real_model_free()) real_model_free()(t_fresh_probe_model);
-    t_fresh_probe_model = nullptr;
-    t_fresh_probe_path.clear();
-}
-
 void run_plasticity(const std::string & user, bool repetitive) {
     t_inside_vstrx = true;
     std::string error;
@@ -500,7 +486,6 @@ void run_plasticity(const std::string & user, bool repetitive) {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_busy = false;
     }
-    clear_fresh_probe_model();
     t_inside_vstrx = false;
 }
 
@@ -543,7 +528,6 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
                     []() { return true; },
                     false,
                     calibration_error);
-                clear_fresh_probe_model();
                 t_inside_vstrx = false;
                 if (debug_enabled() && !calibration.message.empty()) fprintf(stderr, "[vstrx shim calibration: %.160s]\n", calibration.message.c_str());
                 if (debug_enabled() && !calibration_error.empty()) fprintf(stderr, "[vstrx shim calibration error: %.160s]\n", calibration_error.c_str());
