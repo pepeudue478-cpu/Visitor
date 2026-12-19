@@ -27,6 +27,8 @@
   <a href="#how-it-works">Architecture</a> ·
   <a href="#compatibility">Compatibility</a> ·
   <a href="#security-boundaries">Security</a> ·
+  <a href="#linux-installation">Install</a> ·
+  <a href="#using-a-visitor-model">Usage</a> ·
   <a href="docs/EXPERIMENT_PROTOCOL.md">Experiment protocol</a>
 </p>
 
@@ -292,6 +294,28 @@ The installer creates `~/.local/share/visitor`, installs the Python and Node run
 Required host tools are Python 3.10+ (as `python3`), `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates. If Python venv support lacks `ensurepip`, the installer uses a hash-verified pip wheel inside the isolated environment instead of modifying system Python. Parallel compilation is capped by available memory; set `VISITOR_BUILD_JOBS` to override it explicitly.
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
+
+The build downloads pinned, hash-verified copies of llama.cpp and (when needed) Node.js, so it needs internet access and a few GB of free disk while compiling. On a typical machine the build takes five to ten minutes; the final installation is about 240 MB.
+
+## Using a Visitor model
+
+1. Run `vh-cli`.
+2. Pick **Choose GGUF file** to select a model manually, or **View system models** to scan the filesystem. Compatible architectures are marked green; untested ones are marked as needing validation.
+3. Select **Execute Visitor**. The injector copies the model to `<name> (VSTRX).gguf` next to the original, embeds the plasticity controller and runtime payload, and verifies the written records. The original file is never modified. Running it again on an already-infected artifact re-verifies it in place.
+4. Select **Install runtime graft** and choose a target. The bundled runtime (`visitor-bundled`) works immediately. Discovered LM Studio backends and other dynamically linked llama.cpp runtimes appear in the same list and can be grafted the same way. The graft is installed once per runtime, not once per model.
+5. Use the artifact in that runtime. With the bundled build: `vh-llama-cli -m "model (VSTRX).gguf" -p "your prompt"`. In LM Studio: import the `(VSTRX)` file and chat with it like any other model.
+
+### What the mutated model does in use
+
+You talk to it exactly like the base model. After each response completes, the embedded controller runs a plasticity window and decides whether anything should change:
+
+- **Explicit control.** Requests such as "adapt your neural weights for chemistry", "grow neurons for marine biology", or "undo that adaptation" act immediately.
+- **Implicit adaptation.** Repeated interest in a topic across turns teaches the model without any command. The first mention changes nothing; sustained interest does.
+- **Neuron lifecycle.** Persistent interest grows new feed-forward neurons inside the checkpoint. Continued use strengthens them in bounded steps. Eight inactive turns physically remove them, and returning to the topic can recreate them.
+- **Self-repair.** Cyclic, repetitive generation automatically damps overactive grown neurons.
+- **Memory inside the file.** The mutation ledger, interest memory, and structural records live in the GGUF itself. Copying or sharing the file carries the learned adaptations with it.
+
+Plasticity only runs in a grafted runtime. In an unmodified runtime the artifact still loads and generates normally, and weight changes already persisted remain in effect, but no new adaptation happens.
 
 ## Removal
 
