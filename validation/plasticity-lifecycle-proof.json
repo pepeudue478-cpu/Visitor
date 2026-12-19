@@ -38,6 +38,22 @@
     {
       "capability": "completion fallback",
       "evidence": "When generation stopped at the token limit before an end-of-generation token, model-free catch-up still executed the pending plasticity turn."
+    },
+    {
+      "capability": "cross-architecture explicit plasticity",
+      "evidence": "Llama 3.2 1B Instruct Q4_K_M executed the embedded runtime and produced mutation vstrx-97d4c1f662ae0f1e for chemistry, including feed-forward steering."
+    },
+    {
+      "capability": "cross-architecture structural lifecycle",
+      "evidence": "The Llama artifact grew 256 neurons in each of 16 feed-forward layers (4096 total), reaching 823632161 bytes; pruning physically removed them and compacted the artifact to 808395024 bytes. Stock llama.cpp loaded both the grown and pruned artifacts and generated normally."
+    },
+    {
+      "capability": "structural requests bypass unrelated mutation cooldown",
+      "evidence": "A copied Llama artifact already inside mutation cooldown still executed an explicit neuron-growth request, confirming structural commands are not blocked by synaptic cooldown."
+    },
+    {
+      "capability": "measurable semantic movement",
+      "evidence": "After one Llama chemistry adaptation, next-token logprob for \" chemistry\" improved from -1.8546 to -1.6933 on the direct chemistry prompt and from -6.4868 to -6.2922 on the indirect prompt \"The science I want to study is\"; indirect rank improved from 88 to 78."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

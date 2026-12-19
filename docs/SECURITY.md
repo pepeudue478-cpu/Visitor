@@ -7,7 +7,8 @@ Visitor modifies files. Treat it like a weight editor and runtime installer, not
 The intended write set is:
 
 - the selected `.gguf` artifact;
-- mutation and rollback records appended to that artifact;
+- mutation, pruning, interest, and structural records in that artifact;
+- a temporary sibling file during structural rewrite, replaced atomically and removed after commit;
 - the explicitly selected llama.cpp runtime directory when installing the compatibility graft;
 - the original `libllama` backup used for restoration.
 

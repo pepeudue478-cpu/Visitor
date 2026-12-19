@@ -100,33 +100,12 @@ index 2049008..8a5b7f1 100644
          json assistant_msg = {
              {"role",    "assistant"},
              {"content", content.content}
-diff --git a/tools/cli/cli-context.h b/tools/cli/cli-context.h
-index 15ce4ef..a9b3ef8 100644
---- a/tools/cli/cli-context.h
-+++ b/tools/cli/cli-context.h
-@@ -4,6 +4,7 @@
- 
- #include "cli-client.h"
- #include "cli-server.h"
-+#include "vstrx.h"
- 
- #include <atomic>
- #include <memory>
-@@ -34,6 +35,8 @@ struct cli_context {
-     bool has_video  = false;
- 
-     std::optional<std::ofstream> output_file;
-+    vstrx_runtime vstrx;
-+    bool vstrx_active = false;
- 
-     cli_context(const common_params & params);
-     ~cli_context();
 diff --git a/tools/cli/vstrx.cpp b/tools/cli/vstrx.cpp
 new file mode 100644
-index 0000000..a95a615
+index 0000000..a462fc3
 --- /dev/null
 +++ b/tools/cli/vstrx.cpp
-@@ -0,0 +1,1526 @@
+@@ -0,0 +1,1531 @@
 +#include "vstrx.h"
 +
 +#include "base64.hpp"
@@ -1211,6 +1190,8 @@ index 0000000..a95a615
 +        "si", "sobre", "su", "sus", "te", "tu", "tus", "un", "una", "vos", "y", "ya",
 +        "adapt", "adaptar", "embedding", "embeddings", "model", "neural", "neuron", "neurons", "network", "networks", "peso", "pesos",
 +        "plasticity", "red", "weight", "weights",
++        "create", "delete", "expand", "grow", "growing", "modifica", "modify", "optimiza", "optimize", "prune", "pruning",
++        "remove", "shrink", "train", "update",
 +    };
 +    return stop;
 +}
@@ -1532,15 +1513,18 @@ index 0000000..a95a615
 +            return out;
 +        }
 +        const int cooldown = int(json_number(op, "cooldown_turns", 0));
-+        if (last_mutation_turn != 0 && plastic_turn - last_mutation_turn < uint64_t(cooldown)) {
++        const bool in_cooldown = last_mutation_turn != 0 && plastic_turn - last_mutation_turn < uint64_t(cooldown);
++        const json structure_cfg = op.value("structure", json::object());
++        const bool explicit_structural_prune = structural_prune_request(user_text);
++        const bool explicit_structural_growth = structural_growth_request(user_text);
++        if (!explicit_structural_prune && !explicit_structural_growth && in_cooldown) {
 +            out.message = "vstrx cooldown";
 +            return out;
 +        }
-+        const json structure_cfg = op.value("structure", json::object());
 +        const uint64_t structural_idle = structure_last_turn == 0 || plastic_turn < structure_last_turn ? 0 : plastic_turn - structure_last_turn;
 +        const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
 +        if (json_bool(structure_cfg, "enabled", false) && structure_generations > 0 &&
-+            (structural_prune_request(user_text) || (prune_after != 0 && structural_idle >= prune_after))) {
++            (explicit_structural_prune || (!in_cooldown && prune_after != 0 && structural_idle >= prune_after))) {
 +            const uint64_t configured = uint64_t(json_number(structure_cfg, "growth", 256));
 +            const uint64_t amount = structure_growth_per_layer != 0 ? structure_growth_per_layer : configured;
 +            const uint64_t removed = prune_feed_forward_neurons(*this, amount);
@@ -1555,7 +1539,7 @@ index 0000000..a95a615
 +        }
 +        const uint64_t max_generations = uint64_t(json_number(structure_cfg, "max_generations", 1));
 +        if (json_bool(structure_cfg, "enabled", false) && structure_generations < max_generations &&
-+            (structural_growth_request(user_text) || implicit_structural_growth(*this, structure_cfg))) {
++            (explicit_structural_growth || (!in_cooldown && implicit_structural_growth(*this, structure_cfg)))) {
 +            const uint64_t growth = uint64_t(json_number(structure_cfg, "growth", 256));
 +            const uint64_t added = grow_feed_forward_neurons(*this, growth);
 +            ++structure_generations;
