@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T07:13:40.421025+00:00",
+  "recorded_at_utc": "2026-12-19T07:25:16.719073+00:00",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": "gemma-3-1b-it-Q4_K_M.gguf",
   "results": [
@@ -106,6 +106,14 @@
     {
       "capability": "automatic structural recreation after renewed interest",
       "evidence": "After the automatic structural prune returned Llama n_ff from 8448 to 8192, five neutral-context marine-biology turns rebuilt repeated interest, produced implicit synaptic adaptations, and at the structural threshold automatically recreated 4096 feed-forward neurons, returning n_ff from 8192 to 8448 without an explicit neuron command."
+    },
+    {
+      "capability": "bounded persistent interest memory",
+      "evidence": "Interest terms are limited to 48 bytes and the persistent interest set is evicted to the 64 most recent/highest-count terms, keeping the fixed-capacity in-place interest record bounded instead of appending one memory record per turn."
+    },
+    {
+      "capability": "compositional subword grounding",
+      "evidence": "A Spanish astrofísica request had no exact tokenizer or lexicon match, but Visitor decomposed the folded term into tokenizer pieces astro/fi/sic, mutated rows 23834, 10188, and 52877 at reduced alpha 0.005 in mutation vstrx-12d187fb77532621, and used those embedding directions to steer blk.0.ffn_gate.weight rows 4019, 6013, and 7680 in mutation vstrx-84b2a6f0e540bdb3."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

@@ -756,6 +756,53 @@ std::vector<std::string> expand_terms(const std::vector<std::string> & terms) {
     return out;
 }
 
+std::string folded_token_piece(std::string stripped) {
+    if (stripped.rfind("\xe2\x96\x81", 0) == 0) stripped.erase(0, 3);
+    while (!stripped.empty() && stripped[0] == ' ') stripped.erase(stripped.begin());
+    return latin_ascii_fold(lowercase_ascii(stripped));
+}
+
+std::vector<int64_t> select_subword_rows(const std::vector<std::string> & tokens,
+                                         const std::vector<std::string> & terms,
+                                         int max_rows) {
+    std::vector<int64_t> rows;
+    std::set<int64_t> used;
+    for (const std::string & term_raw : terms) {
+        std::string term;
+        for (unsigned char c : latin_ascii_fold(lowercase_ascii(term_raw))) {
+            if (std::isalnum(c)) term.push_back(char(c));
+        }
+        if (term.size() < 5) continue;
+        std::vector<int64_t> segmented;
+        size_t pos = 0;
+        while (pos < term.size() && segmented.size() < 4) {
+            int64_t best_id = -1;
+            size_t best_len = 0;
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                const std::string piece = folded_token_piece(tokens[i]);
+                if (piece.size() < 2 || piece.size() > 24 || pos + piece.size() > term.size()) continue;
+                if (piece.size() <= best_len) continue;
+                if (term.compare(pos, piece.size(), piece) == 0) {
+                    best_id = int64_t(i);
+                    best_len = piece.size();
+                }
+            }
+            if (best_id < 0) break;
+            if (used.insert(best_id).second) segmented.push_back(best_id);
+            pos += best_len;
+        }
+        const bool complete = pos == term.size();
+        const bool nearly_complete = pos + 1 == term.size() && pos >= 4;
+        if ((complete || nearly_complete) && !segmented.empty()) {
+            for (int64_t row : segmented) {
+                if (std::find(rows.begin(), rows.end(), row) == rows.end()) rows.push_back(row);
+                if (int(rows.size()) >= max_rows) return rows;
+            }
+        }
+    }
+    return rows;
+}
+
 std::vector<int64_t> select_token_rows(const std::vector<std::string> & tokens,
                                        const std::vector<std::string> & terms,
                                        int per_term,
@@ -998,7 +1045,8 @@ std::string adapt_ffn_neurons(const std::filesystem::path & path,
                               const std::vector<std::string> & terms,
                               const std::string & domain,
                               double alpha,
-                              int64_t layer) {
+                              int64_t layer,
+                              const std::vector<int64_t> & direction_token_rows = {}) {
     try {
         const std::string tensor_name = "blk." + std::to_string(layer) + ".ffn_gate.weight";
         const auto ffn_tensor = find_tensor(path, tensor_name);
@@ -1008,16 +1056,34 @@ std::string adapt_ffn_neurons(const std::filesystem::path & path,
         std::vector<int64_t> rows;
         std::set<int64_t> used;
         std::map<int64_t, std::vector<float>> directions;
-        for (const std::string & term : terms) {
-            const auto token_row = token_row_for_term(tokenizer_tokens, term);
-            if (!token_row) continue;
-            int64_t neuron = int64_t(stable_hash(term + ":" + domain + ":" + tensor_name) % uint64_t(ffn_tensor.rows));
-            for (int shift = 0; shift < 16 && !used.insert(neuron).second; ++shift) {
+        struct direction_source {
+            std::string key;
+            int64_t token_row = -1;
+        };
+        std::vector<direction_source> sources;
+        if (!direction_token_rows.empty()) {
+            for (int64_t row : direction_token_rows) {
+                sources.push_back({"subword:" + std::to_string(row), row});
+            }
+        } else {
+            for (const std::string & term : terms) {
+                const auto token_row = token_row_for_term(tokenizer_tokens, term);
+                if (token_row) sources.push_back({term, *token_row});
+            }
+        }
+        for (const auto & source : sources) {
+            int64_t neuron = int64_t(stable_hash(source.key + ":" + domain + ":" + tensor_name) % uint64_t(ffn_tensor.rows));
+            bool inserted = false;
+            for (int shift = 0; shift < 16; ++shift) {
+                if (used.insert(neuron).second) {
+                    inserted = true;
+                    break;
+                }
                 neuron = (neuron + 1) % ffn_tensor.rows;
             }
-            if (!used.count(neuron)) continue;
+            if (!inserted) continue;
             rows.push_back(neuron);
-            directions[neuron] = read_tensor_row_float(f.get(), token_tensor, *token_row);
+            directions[neuron] = read_tensor_row_float(f.get(), token_tensor, source.token_row);
             if (rows.size() >= 4) break;
         }
         if (rows.empty()) return "";
@@ -1160,7 +1226,7 @@ const std::set<std::string> & interest_stopwords() {
 std::vector<std::string> interest_terms(const std::string & user_text, size_t max_terms = 6) {
     std::vector<std::string> out;
     for (const std::string & word : ascii_words(user_text)) {
-        if (word.size() < 4 || interest_stopwords().count(word)) continue;
+        if (word.size() < 4 || word.size() > 48 || interest_stopwords().count(word)) continue;
         if (std::find(out.begin(), out.end(), word) == out.end()) out.push_back(word);
         if (out.size() >= max_terms) break;
     }
@@ -1173,7 +1239,18 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["turn"] = runtime.plastic_turn;
     state["last_mutation_turn"] = runtime.last_mutation_turn;
     state["interests"] = json::array();
-    for (const auto & item : runtime.interests) {
+    std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
+    std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
+        if (a.second.last_turn != b.second.last_turn) return a.second.last_turn > b.second.last_turn;
+        if (a.second.count != b.second.count) return a.second.count > b.second.count;
+        return a.first < b.first;
+    });
+    if (items.size() > 64) {
+        items.resize(64);
+        runtime.interests.clear();
+        for (const auto & item : items) runtime.interests.insert(item);
+    }
+    for (const auto & item : items) {
         state["interests"].push_back({
             {"term", item.first},
             {"count", item.second.count},
@@ -1604,23 +1681,29 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         }
         if (tokenizer_tokens.empty()) tokenizer_tokens = load_tokens(model_path);
         terms = expand_terms(terms);
-        const auto rows = select_token_rows(tokenizer_tokens, terms,
+        auto rows = select_token_rows(tokenizer_tokens, terms,
             int(json_number(mutation_cfg, "per_term", 2)),
             int(json_number(mutation_cfg, "max_rows", 12)));
+        bool subword_grounding = false;
+        if (rows.empty()) {
+            rows = select_subword_rows(tokenizer_tokens, terms, int(json_number(mutation_cfg, "max_rows", 12)));
+            subword_grounding = !rows.empty();
+        }
         if (rows.empty()) {
             ++turns_since_mutation;
             out.message = "vstrx no token rows";
             return out;
         }
         if (!stop_model()) throw std::runtime_error("could not suspend model for plasticity window");
+        const double effective_alpha = subword_grounding ? std::max(alpha_min, alpha * 0.5) : alpha;
         const auto tensor = find_tensor(model_path, tensor_name);
-        const auto mutated = mutate_rows(model_path, tensor, rows, terms, alpha,
+        const auto mutated = mutate_rows(model_path, tensor, rows, terms, effective_alpha,
             json_string(plan, "domain"), json_string(plan, "rationale"), "vstrx-vm");
         std::string ffn_mutation;
         const json ffn_cfg = mutation_cfg.value("ffn", json::object());
         if (json_bool(ffn_cfg, "enabled", true)) {
-            ffn_mutation = adapt_ffn_neurons(model_path, tensor, tokenizer_tokens, terms, json_string(plan, "domain"), alpha,
-                int64_t(json_number(ffn_cfg, "layer", 0)));
+            ffn_mutation = adapt_ffn_neurons(model_path, tensor, tokenizer_tokens, terms, json_string(plan, "domain"), effective_alpha,
+                int64_t(json_number(ffn_cfg, "layer", 0)), subword_grounding ? rows : std::vector<int64_t>{});
         }
         if (!restart_model()) throw std::runtime_error("could not reload model after mutation");
         turns_since_mutation = 0;
@@ -1640,6 +1723,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         out.mutated = true;
         out.mutation_id = mutated.mutation_id;
         out.message = "vstrx mutated " + std::to_string(mutated.rows) + " rows";
+        if (subword_grounding) out.message += " through compositional subword grounding";
         if (!ffn_mutation.empty()) out.message += " and steered feed-forward neurons";
         return out;
     } catch (const std::exception & e) {

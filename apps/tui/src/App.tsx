@@ -250,6 +250,10 @@ async function pickFile() {
   }
 }
 
+function parseFindOutput(stdout: unknown) {
+  return typeof stdout === 'string' ? stdout.split('\n').filter(Boolean) : []
+}
+
 async function findGguf(roots: string[], maxDepth: number | null, timeout: number) {
   const existing = roots.filter((root) => existsSync(root))
   if (!existing.length) return []
@@ -259,9 +263,26 @@ async function findGguf(roots: string[], maxDepth: number | null, timeout: numbe
       maxBuffer: 8 * 1024 * 1024,
       timeout,
     })
-    return stdout.split('\n').filter(Boolean)
-  } catch {
-    return []
+    return parseFindOutput(stdout)
+  } catch (error) {
+    return parseFindOutput((error as {stdout?: unknown})?.stdout)
+  }
+}
+
+async function findGgufSystem(timeout: number) {
+  const args = [
+    '/',
+    '(', '-path', '/proc', '-o', '-path', '/sys', '-o', '-path', '/dev', '-o', '-path', '/run', '-o', '-path', '/snap', ')',
+    '-prune', '-o', '-type', 'f', '-iname', '*.gguf', '-size', '+50M', '-print',
+  ]
+  try {
+    const {stdout} = await execFileAsync('find', args, {
+      maxBuffer: 12 * 1024 * 1024,
+      timeout,
+    })
+    return parseFindOutput(stdout)
+  } catch (error) {
+    return parseFindOutput((error as {stdout?: unknown})?.stdout)
   }
 }
 
@@ -275,7 +296,7 @@ async function scanSystem() {
       path.join(home, '.lmstudio'),
       path.join(home, '.local', 'share'),
     ], null, 7000),
-    findGguf(['/opt', '/usr/local'], 7, 5000),
+    findGgufSystem(12000),
   ])
   const files = [...new Set(groups.flat())]
   return Promise.all(
@@ -448,6 +469,11 @@ function App() {
 
   const outputPath = useMemo(() => (selected ? outputPathFor(selected.path) : ''), [selected])
   const patchTelemetry = (patch: Partial<Telemetry>) => setTelemetry((current) => ({...current, ...patch}))
+  const selectModel = (model: Model) => {
+    setSelected(model)
+    detailIndexRef.current = 0
+    setDetailIndex(0)
+  }
 
   useEffect(() => {
     if (screen !== 'injecting') return
@@ -522,7 +548,7 @@ function App() {
         try {
           const info = await stat(chosen)
           if (!info.isFile()) throw new Error('not a file')
-          setSelected(inferModel(chosen, formatSize(info.size)))
+          selectModel(inferModel(chosen, formatSize(info.size)))
           setNotice('')
           setScreen('details')
         } catch {
@@ -563,9 +589,9 @@ function App() {
           if (chosen) {
             try {
               const info = await stat(chosen)
-              setSelected(inferModel(chosen, formatSize(info.size)))
+              selectModel(inferModel(chosen, formatSize(info.size)))
             } catch {
-              setSelected(inferModel(chosen))
+              selectModel(inferModel(chosen))
             }
             setNotice('')
             setScreen('details')
@@ -599,7 +625,7 @@ function App() {
         setModelIndex(next)
       }
       if (key.return && models[modelIndexRef.current]) {
-        setSelected(models[modelIndexRef.current])
+        selectModel(models[modelIndexRef.current])
         setScreen('details')
       }
       return
@@ -694,7 +720,7 @@ function App() {
       {screen === 'scanning' && (
         <Box flexDirection="column">
           <Text bold color="cyan">Scanning system for GGUF artifacts</Text>
-          <Text dimColor>Checking home model caches, /opt, and /usr/local…</Text>
+          <Text dimColor>Checking the filesystem, home model caches, mounted model directories, and runtime backends…</Text>
         </Box>
       )}
 

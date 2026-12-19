@@ -40,8 +40,8 @@ After a response completes, the embedded controller can:
 3. refresh active mutation state from the embedded ledger under the cross-process model lock;
 4. prune inactive adaptations before attempting new plasticity;
 5. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
-6. resolve candidate terms against tokenizer rows, including folded Latin accents and a small cross-lingual lexicon;
-7. apply a bounded, type-aware quantized mutation;
+6. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
+7. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
 8. grow or physically prune feed-forward neurons when structural thresholds are reached;
 9. append verification records or roll back.
 
