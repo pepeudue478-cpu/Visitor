@@ -63,6 +63,7 @@ struct vstrx_runtime {
     std::vector<uint64_t> memory_fact_slots;
     std::vector<std::vector<float>> memory_fact_key_vectors;
     std::vector<std::vector<float>> memory_fact_topic_vectors;
+    std::vector<float> memory_user_key_cached;
 
     bool load(const std::string & path, std::string & error);
     vstrx_result post_turn(const std::string & user_text,
