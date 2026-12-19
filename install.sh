@@ -88,7 +88,9 @@ log "building stock llama.cpp runtime"
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON \
   -DLLAMA_BUILD_TESTS=OFF \
-  -DLLAMA_BUILD_EXAMPLES=OFF
+  -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_BUILD_UI=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF
 "$CMAKE_BIN" --build "$WORKDIR/llama-build" --parallel "$(nproc)" --target llama-cli llama-server
 
 mkdir -p "$PREFIX/runtime/llama-bin"

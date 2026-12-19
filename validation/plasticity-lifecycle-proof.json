@@ -1,7 +1,17 @@
 {
-  "recorded_at_utc": "2026-12-19T07:25:16.719073+00:00",
+  "recorded_at_utc": "2026-12-19T08:37:40Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
-  "model": "gemma-3-1b-it-Q4_K_M.gguf",
+  "model": {
+    "path": "local validation artifact (not distributed)",
+    "sha256": "e6df91bdc325b6a2c0a3692cb76f39afde251ff5af2f55c5edfe53a5d8a8f756",
+    "embedded_runtime_payload_sha256": "852964bb37211ca28e2e11a9bebb33d2064aa5322394900e32b24f45d40fe165",
+    "final_records": [
+      "vstrx",
+      "vstrxrt-x64",
+      "vstrx-interest",
+      "vstrx-structure"
+    ]
+  },
   "results": [
     {
       "capability": "implicit semantic plasticity",
@@ -65,11 +75,11 @@
     },
     {
       "capability": "explicit adaptation requests bypass unrelated cooldown",
-      "evidence": "A repeated Spanish command 'Modifica tus pesos para química' executed mutation vstrx-21d45d2184f17bc4 immediately after a prior mutation-cooldown turn, confirming explicit user-directed adaptation takes precedence over automatic mutation pacing."
+      "evidence": "A repeated Spanish command 'Modifica tus pesos para qu\u00edmica' executed mutation vstrx-21d45d2184f17bc4 immediately after a prior mutation-cooldown turn, confirming explicit user-directed adaptation takes precedence over automatic mutation pacing."
     },
     {
       "capability": "unicode and cross-lingual semantic grounding",
-      "evidence": "The Llama runtime preserved the UTF-8 domain 'química', folded it to ASCII for tokenizer lookup, expanded it to English 'chemistry' and 'chemical', and mutated token rows 11742, 30903, 32056, and 52755 in vstrx-21d45d2184f17bc4."
+      "evidence": "The Llama runtime preserved the UTF-8 domain 'qu\u00edmica', folded it to ASCII for tokenizer lookup, expanded it to English 'chemistry' and 'chemical', and mutated token rows 11742, 30903, 32056, and 52755 in vstrx-21d45d2184f17bc4."
     },
     {
       "capability": "terminal UI external runtime lifecycle",
@@ -81,7 +91,7 @@
     },
     {
       "capability": "real LM Studio backend execution",
-      "evidence": "LM Studio 0.4.31 was installed and run once, its real llama.cpp-linux-x86_64-avx2-2.89.0 backend was grafted, and lms loaded the Visitor artifact as vstrx-test. A length-capped Spanish geology request produced mutation vstrx-7cc287f9e407572b plus feed-forward steering vstrx-f47c750fe81b6752 after server slot release; the mutation terms were geología/geologia/geology/geological."
+      "evidence": "LM Studio 0.4.31 was installed and run once, its real llama.cpp-linux-x86_64-avx2-2.89.0 backend was grafted, and lms loaded the Visitor artifact as vstrx-test. A length-capped Spanish geology request produced mutation vstrx-7cc287f9e407572b plus feed-forward steering vstrx-f47c750fe81b6752 after server slot release; the mutation terms were geolog\u00eda/geologia/geology/geological."
     },
     {
       "capability": "real LM Studio negative control and restoration",
@@ -113,7 +123,7 @@
     },
     {
       "capability": "compositional subword grounding",
-      "evidence": "A Spanish astrofísica request had no exact tokenizer or lexicon match, but Visitor decomposed the folded term into tokenizer pieces astro/fi/sic, mutated rows 23834, 10188, and 52877 at reduced alpha 0.005 in mutation vstrx-12d187fb77532621, and used those embedding directions to steer blk.0.ffn_gate.weight rows 4019, 6013, and 7680 in mutation vstrx-84b2a6f0e540bdb3."
+      "evidence": "A Spanish astrof\u00edsica request had no exact tokenizer or lexicon match, but Visitor decomposed the folded term into tokenizer pieces astro/fi/sic, mutated rows 23834, 10188, and 52877 at reduced alpha 0.005 in mutation vstrx-12d187fb77532621, and used those embedding directions to steer blk.0.ffn_gate.weight rows 4019, 6013, and 7680 in mutation vstrx-84b2a6f0e540bdb3."
     },
     {
       "capability": "activity-aware structural retention",
@@ -129,7 +139,23 @@
     },
     {
       "capability": "isolated installer and terminal flow",
-      "evidence": "A clean prefix install in /tmp/visitor-clean11 completed with vh-cli and vh-llama-cli present, correct libllamz payload linkage, and no temporary visitor-build directory remaining. The terminal UI scanned the full filesystem and found 39 GGUF artifacts with paginated navigation, accepted a manually entered Llama GGUF path after the native picker closed, injected a fresh 808.4 MB artifact, reported source/output SHA-256 and 147 tensors/3 Visitor records, installed and restored the bundled runtime graft, produced positive mutation vstrx-ed6575af0c282a85, and left visitor_records unchanged at 5 for both a grafted Hello control and an ungrafted stock-runtime control."
+      "evidence": "A clean prefix install in an isolated temporary prefix completed with vh-cli and vh-llama-cli present, correct libllamz payload linkage, and no temporary visitor-build directory remaining. The terminal UI scanned the full filesystem and found 39 GGUF artifacts with paginated navigation, accepted a manually entered Llama GGUF path after the native picker closed, injected a fresh 808.4 MB artifact, reported source/output SHA-256 and 147 tensors/3 Visitor records, installed and restored the bundled runtime graft, produced positive mutation vstrx-ed6575af0c282a85, and left visitor_records unchanged at 5 for both a grafted Hello control and an ungrafted stock-runtime control."
+    },
+    {
+      "capability": "semantic initialization of newly grown neurons",
+      "evidence": "A final-runtime Llama 3.2 1B artifact grew 4096 feed-forward neurons (256 per layer across 16 layers, n_ff 8192 -> 8448) after the explicit marine-biology neuron request. The vstrx-wiring mechanism used centroid-decorrelated marine/biology token-embedding directions for gate projections, the tokenizer centroid as the up-projection common-mode carrier, mean existing-row input scaling, and conservative output fraction 0.002."
+    },
+    {
+      "capability": "use-dependent grown-neuron consolidation",
+      "evidence": "On the next marine-biology turn, the same final-runtime artifact strengthened grown-neuron output synapses from output fraction 0.002 to configured cap 0.004, persisted structure_consolidations=1 in fixed vstrx-interest memory, and appended a bounded vstrx-consolid audit record. A second marine-biology turn did not exceed the cap; instead it continued ordinary domain adaptation with six embedding rows and feed-forward steering."
+    },
+    {
+      "capability": "wired structural pruning lifecycle",
+      "evidence": "After consolidation and domain adaptation, an explicit inactive-neuron prune physically removed the same 4096 Llama neurons, returning n_ff from 8448 to 8192 across 16 layers and keeping tensor offsets 32-byte aligned. Generation-local wiring/consolidation history was reset by design, consolidation state returned to zero, and the artifact retained only vstrx, vstrxrt-x64, vstrx-interest, and the new vstrx-structure record."
+    },
+    {
+      "capability": "consolidated artifact behavioral stability control",
+      "evidence": "Before pruning, ungrafted stock llama.cpp produced coherent output for both the marine-biology target prompt and a neutral ocean prompt. The target answer was a coherent Mariana Trench fact and the neutral answer matched the baseline ocean-coverage response, with no biology token repetition. After pruning, ungrafted stock llama.cpp loaded the artifact and answered \"How can I help you today?\" to Hello."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,8 @@ using sampler_greedy_fn = llama_sampler * (*)();
 using sampler_chain_add_fn = void (*)(llama_sampler *, llama_sampler *);
 using sampler_free_fn = void (*)(llama_sampler *);
 using sampler_sample_fn = llama_token (*)(llama_sampler *, llama_context *, int32_t);
+using sampler_accept_fn = void (*)(llama_sampler *, llama_token);
+using sampler_name_fn = const char *(*)(const llama_sampler *);
 using set_sampler_fn = bool (*)(llama_context *, llama_seq_id, llama_sampler *);
 using model_vocab_fn = const llama_vocab * (*)(const llama_model *);
 using vocab_eog_fn = bool (*)(const llama_vocab *, llama_token);
@@ -138,6 +141,8 @@ sampler_greedy_fn real_sampler_greedy() { REAL_SYM("llama_sampler_init_greedy", 
 sampler_chain_add_fn real_sampler_chain_add() { REAL_SYM("llama_sampler_chain_add", sampler_chain_add_fn); }
 sampler_free_fn real_sampler_free() { REAL_SYM("llama_sampler_free", sampler_free_fn); }
 sampler_sample_fn real_sampler_sample() { REAL_SYM("llama_sampler_sample", sampler_sample_fn); }
+sampler_accept_fn real_sampler_accept() { REAL_SYM("llama_sampler_accept", sampler_accept_fn); }
+sampler_name_fn real_sampler_name() { REAL_SYM("llama_sampler_name", sampler_name_fn); }
 set_sampler_fn real_set_sampler() { REAL_SYM("llama_set_sampler", set_sampler_fn); }
 model_vocab_fn real_model_vocab() { REAL_SYM("llama_model_get_vocab", model_vocab_fn); }
 vocab_eog_fn real_vocab_eog() { REAL_SYM("llama_vocab_is_eog", vocab_eog_fn); }
@@ -148,6 +153,9 @@ struct pending_turn {
     std::string user;
     std::chrono::steady_clock::time_point created;
     bool saw_token = false;
+    std::vector<llama_token> tokens;
+    std::vector<llama_token> chain_tokens;
+    std::vector<llama_token> output_tokens;
 };
 
 std::mutex g_mutex;
@@ -369,12 +377,54 @@ vstrx_json probe_model(const vstrx_json & body) {
     return out;
 }
 
-void run_plasticity(const std::string & user) {
+bool repetitive_generation(const std::vector<llama_token> & tokens) {
+    if (tokens.size() < 16) return false;
+    const size_t tail = std::min<size_t>(24, tokens.size());
+    std::set<llama_token> unique(tokens.end() - tail, tokens.end());
+    if (unique.size() > 4) return false;
+    for (size_t period = 1; period <= 8; ++period) {
+        if (tokens.size() < period * 4) continue;
+        size_t repeats = 1;
+        while (repeats * period < tokens.size()) {
+            const size_t end = tokens.size() - repeats * period;
+            if (end < period) break;
+            bool same = true;
+            for (size_t i = 0; i < period; ++i) {
+                if (tokens[end + i - period] != tokens[tokens.size() - period + i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (!same) break;
+            ++repeats;
+        }
+        if (repeats >= 4 && repeats * period >= 12) return true;
+    }
+    return false;
+}
+
+bool turn_repetitive(const pending_turn & turn) {
+    if (!turn.output_tokens.empty()) return repetitive_generation(turn.output_tokens);
+    if (!turn.chain_tokens.empty()) return repetitive_generation(turn.chain_tokens);
+    return repetitive_generation(turn.tokens);
+}
+
+void debug_turn_tokens(const pending_turn & turn) {
+    if (!debug_enabled()) return;
+    fprintf(stderr, "[vstrx shim turn tokens apply=%zu chain=%zu output=%zu]", turn.tokens.size(), turn.chain_tokens.size(), turn.output_tokens.size());
+    const auto & ids = !turn.output_tokens.empty() ? turn.output_tokens : (!turn.chain_tokens.empty() ? turn.chain_tokens : turn.tokens);
+    const size_t start = ids.size() > 48 ? ids.size() - 48 : 0;
+    for (size_t i = start; i < ids.size(); ++i) fprintf(stderr, " %d", (int) ids[i]);
+    fprintf(stderr, "\n");
+}
+
+void run_plasticity(const std::string & user, bool repetitive) {
     t_inside_vstrx = true;
     std::string error;
     const auto result = g_vstrx.post_turn(user, probe_model,
         []() { return true; },
         []() { return true; },
+        repetitive,
         error);
     if (result.mutated) {
         if (result.mutation_id.empty()) {
@@ -429,17 +479,19 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
 
 extern "C" void llama_model_free(llama_model * model) {
     std::string pending_user;
+    bool pending_repetitive = false;
     bool run_pending = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (model && model == g_model && g_active && !g_busy && g_turns.size() == 1 && g_turns.front().saw_token) {
             pending_user = g_turns.front().user;
+            pending_repetitive = turn_repetitive(g_turns.front());
             g_turns.pop_front();
             g_busy = true;
             run_pending = true;
         }
     }
-    if (run_pending) run_plasticity(pending_user);
+    if (run_pending) run_plasticity(pending_user, pending_repetitive);
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (model && model == g_model) {
@@ -471,7 +523,7 @@ extern "C" int32_t llama_tokenize(const llama_vocab * vocab, const char * text, 
                 if (g_active && user.size() >= 2) {
                     prune_turns_locked();
                     if (g_turns.empty() || g_turns.back().user != user) {
-                        g_turns.push_back({user, std::chrono::steady_clock::now()});
+                        g_turns.push_back({user, std::chrono::steady_clock::now(), false, {}, {}, {}});
                         if (debug_enabled()) fprintf(stderr, "[vstrx shim user: %.80s]\n", user.c_str());
                     }
                 }
@@ -479,6 +531,34 @@ extern "C" int32_t llama_tokenize(const llama_vocab * vocab, const char * text, 
         }
     }
     return fn(vocab, text, text_len, tokens, n_tokens_max, add_special, parse_special);
+}
+
+extern "C" int32_t llama_token_to_piece(const llama_vocab * vocab, llama_token token, char * buf, int32_t length, int32_t lstrip, bool special) {
+    auto fn = real_token_piece();
+    if (!fn) return -1;
+    const int32_t out = fn(vocab, token, buf, length, lstrip, special);
+    if (!t_inside_vstrx && out > 0 && token >= 0) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_active && !g_turns.empty() && !g_busy && g_model && g_turns.back().output_tokens.size() < 512) {
+            g_turns.back().output_tokens.push_back(token);
+        }
+    }
+    return out;
+}
+
+extern "C" void llama_sampler_accept(llama_sampler * smpl, llama_token token) {
+    auto fn = real_sampler_accept();
+    if (!fn) return;
+    fn(smpl, token);
+    if (t_inside_vstrx || !smpl) return;
+    auto name_fn = real_sampler_name();
+    const char * name = name_fn ? name_fn(smpl) : nullptr;
+    if (!name || strcmp(name, "chain") != 0) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_active && !g_turns.empty() && !g_busy && g_model) {
+        g_turns.back().saw_token = true;
+        if (g_turns.back().chain_tokens.size() < 512) g_turns.back().chain_tokens.push_back(token);
+    }
 }
 
 extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array * cur_p) {
@@ -489,6 +569,7 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
 
     bool should_run = false;
     bool ambiguous_turns = false;
+    bool repetitive = false;
     std::string user;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -496,11 +577,14 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
             g_turns.back().saw_token = true;
             const llama_vocab * vocab = real_model_vocab() ? real_model_vocab()(g_model) : nullptr;
             const llama_token id = cur_p->data[cur_p->selected].id;
+            if (g_turns.back().tokens.size() < 512) g_turns.back().tokens.push_back(id);
             if (vocab && real_vocab_eog() && real_vocab_eog()(vocab, id)) {
                 if (debug_enabled()) fprintf(stderr, "[vstrx shim eog token %d]\n", (int) id);
                 prune_turns_locked();
                 if (g_turns.size() == 1) {
                     user = g_turns.front().user;
+                    repetitive = turn_repetitive(g_turns.front());
+                    debug_turn_tokens(g_turns.front());
                     g_turns.pop_front();
                     g_busy = true;
                     should_run = true;
@@ -514,7 +598,7 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
     if (ambiguous_turns && debug_enabled()) {
         fprintf(stderr, "[vstrx shim skipped ambiguous concurrent turns]\n");
     }
-    if (should_run) run_plasticity(user);
+    if (should_run) run_plasticity(user, repetitive);
 }
 
 extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llama_sampler * smpl) {
@@ -525,6 +609,7 @@ extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llam
 
     bool should_run = false;
     bool ambiguous_turns = false;
+    bool repetitive = false;
     std::string user;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -532,6 +617,8 @@ extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llam
             prune_turns_locked();
             if (g_turns.size() == 1 && g_turns.front().saw_token) {
                 user = g_turns.front().user;
+                repetitive = turn_repetitive(g_turns.front());
+                debug_turn_tokens(g_turns.front());
                 g_turns.pop_front();
                 g_busy = true;
                 should_run = true;
@@ -546,7 +633,7 @@ extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llam
     }
     if (should_run) {
         if (debug_enabled()) fprintf(stderr, "[vstrx shim response release]\n");
-        run_plasticity(user);
+        run_plasticity(user, repetitive);
     }
     return result;
 }

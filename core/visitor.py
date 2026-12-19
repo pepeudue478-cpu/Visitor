@@ -156,6 +156,9 @@ def vstrx_program() -> bytes:
                 "max_generations": 1,
                 "implicit_threshold": 5,
                 "prune_after_turns": 8,
+                "consolidation_factor": 2.0,
+                "consolidation_cap": 0.004,
+                "repair_factor": 0.25,
             },
             "mutation": {
                 "tensor": "token_embd.weight",

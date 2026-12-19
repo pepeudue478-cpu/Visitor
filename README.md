@@ -44,7 +44,7 @@ The base model architecture is not converted or replaced. Its tensors, tokenizer
 - learn repeated user interests without an explicit training request;
 - mutate selected quantized tensor rows in the same GGUF file;
 - steer feed-forward neurons toward domain-token embedding directions;
-- add zero-output feed-forward neurons, prune them when inactive, and recreate them later;
+- add semantically initialized feed-forward neurons, strengthen them with continued use, prune them when inactive, and recreate them later;
 - prune inactive synaptic adaptations and regrow them when the user returns to the domain;
 - append an auditable mutation ledger;
 - verify the result and reject or roll back invalid changes.
@@ -82,6 +82,9 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
 | Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |
 | Compositional subword grounding | A Spanish `astrofísica` request without an exact tokenizer match was decomposed into `astro`/`fi`/`sic`; Visitor mutated those embedding rows at reduced strength and used them as feed-forward neuron directions. |
+| Semantic initialization of grown neurons | A final-runtime Llama 3.2 1B artifact grew 4096 neurons (256 per layer across 16 layers) and wired them with centroid-decorrelated marine/biology gate directions, centroid-carrier up projections, and conservative output fraction 0.002. |
+| Use-dependent consolidation | Continued marine-biology use strengthened those output synapses from fraction 0.002 to the configured cap 0.004, persisted the state in fixed memory, and appended a bounded `vstrx-consolid` audit record. A second use did not exceed the cap and instead continued ordinary domain adaptation. |
+| Wired structural lifecycle and stability | Before pruning, ungrafted stock llama.cpp produced coherent marine-biology and neutral-ocean answers without token repetition. The same 4096 neurons were then physically removed (`n_ff` 8448 → 8192), consolidation state reset to zero, and the pruned artifact answered normally in ungrafted stock llama.cpp. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
 
 The final validation model at the time of the proof contained these embedded record types:
@@ -89,22 +92,20 @@ The final validation model at the time of the proof contained these embedded rec
 ```text
 vstrx
 vstrxrt-x64
-vstrx-mutation
-vstrx-mutation
-vstrx-mutation
-vstrx-mutation
+vstrx-interest
+vstrx-structure
 ```
 
 Model SHA-256:
 
 ```text
-b3b0667169d14622745293643b3042afe8fb45b541cb32fd14eccd395c33048e
+e6df91bdc325b6a2c0a3692cb76f39afde251ff5af2f55c5edfe53a5d8a8f756
 ```
 
 Embedded runtime payload SHA-256:
 
 ```text
-79d39cb18da16f47b73e1f675a4879d93a693479b11a759a25511fe6b12135f7
+852964bb37211ca28e2e11a9bebb33d2064aa5322394900e32b24f45d40fe165
 ```
 
 <details>
@@ -158,6 +159,9 @@ A Visitor-infected GGUF remains a GGUF. Standard metadata and tensor arrays are 
 | `vstrx-mutation` | Append-only mutation ledger entries with IDs, domains, terms, rows, backups, hashes, and verification metadata. |
 | `vstrx-prune` | Byte-exact inactivation records for inactive adaptations or manual rollback. |
 | `vstrx-structure` | Structural plasticity records for feed-forward neuron growth or physical pruning. |
+| `vstrx-wiring` | Semantic initialization records for newly grown feed-forward neurons. |
+| `vstrx-consolid` | Bounded use-dependent consolidation records for grown-neuron output synapses. |
+| `vstrx-repair` | Automatic damping records written after cyclic low-entropy generation is detected. |
 
 The file is still passive by itself. Visitor does not pretend otherwise. A runtime must activate the embedded program.
 
@@ -205,7 +209,7 @@ Current validated targets include embedding rows and feed-forward gate rows. Tok
 
 ### 5. Structural neuron lifecycle
 
-Visitor can reshape the feed-forward width declared by GGUF metadata. Growth adds the same number of neurons to every layer because current GGUF architectures use one global feed-forward width. New output synapses are zero-initialized, leaving the prior function intact; the input side receives small deterministic initial weights. In the Gemma 1B validation artifact, `n_ff` moved from 6912 to 7168 across 26 layers.
+Visitor can reshape the feed-forward width declared by GGUF metadata. Growth adds the same number of neurons to every layer because current GGUF architectures use one global feed-forward width. New neurons begin with conservative output synapses so the prior function is preserved closely. Their gate projections are initialized toward centroid-decorrelated token-embedding directions for the triggering interest terms, while their up projections use the tokenizer centroid as a common-mode carrier; this keeps activation selective without squaring the same semantic direction in both sides of the SwiGLU gate. Continued use of those terms strengthens the new output synapses in bounded steps; cyclic low-entropy generation automatically damps them, and inactivity still leads to physical pruning. In the Gemma 1B validation artifact, `n_ff` moved from 6912 to 7168 across 26 layers.
 
 Pruning performs the inverse structural rewrite and physically removes the trailing inactive neurons. A later trigger can recreate them. Prior row-level adaptation backups are invalidated by a structural rewrite because tensor offsets change, so the ledger explicitly starts a new structural generation instead of pretending those backups still apply.
 
@@ -261,7 +265,7 @@ The runtime graft is a real filesystem modification. It is not disguised as anyt
 
 ## Current boundaries
 
-Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical capacity proof: zero-initialized output synapses preserve the prior function, but the project does not yet claim that new neurons become generally useful representations.
+Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical and initialization proof: grown neurons can be semantically wired and strengthened by use, but the project does not yet claim that they become generally useful representations or that use-dependent strengthening is always beneficial.
 
 The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above.
 
@@ -331,6 +335,9 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Synaptic pruning and regrowth with byte-exact restoration
 - [x] Structural feed-forward neuron growth, physical pruning, and recreation
 - [x] Semantic feed-forward neuron steering from token embedding directions
+- [x] Semantic initialization of newly grown feed-forward neurons
+- [x] Bounded use-dependent consolidation of grown-neuron output synapses
+- [x] Cyclic-generation detection and automatic grown-neuron output damping
 - [x] Cross-process write locking and cooldown synchronization
 - [x] Overlap-safe inactive synaptic pruning
 - [x] Activity-aware structural neuron retention
