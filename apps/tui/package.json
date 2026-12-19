@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/App.tsx",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/App.tsx --bundle --platform=node --format=esm --target=node20 --alias:react-devtools-core=./src/react-devtools-stub.js \"--banner:js=import { createRequire } from \\\"node:module\\\"; const require = createRequire(import.meta.url);\" --outfile=dist/vh-cli.js --minify"
   },
   "dependencies": {
     "@types/node": "^26.6.12",
@@ -15,5 +16,7 @@
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
 }

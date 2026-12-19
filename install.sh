@@ -110,6 +110,7 @@ if [[ -x "$PREFIX/runtime/node/bin/node" ]]; then
 fi
 command -v node >/dev/null 2>&1 || fail "node.js 20+ is required"
 command -v npm >/dev/null 2>&1 || fail "npm is required"
+NODE_BIN="$(command -v node)"
 
 log "creating Python environment"
 create_python_env "$PREFIX/.venv"
@@ -120,7 +121,17 @@ log "installing TUI dependencies"
 (
   cd "$PREFIX/apps/tui"
   npm ci
+  npm run typecheck
+  npm run build
+  rm -rf node_modules
 )
+
+if [[ "$node_ready" != true && -x "$PREFIX/runtime/node/bin/node" ]]; then
+  mv "$PREFIX/runtime/node/bin/node" "$PREFIX/runtime/node-runtime.tmp"
+  rm -rf "$PREFIX/runtime/node"
+  mkdir -p "$PREFIX/runtime/node/bin"
+  mv "$PREFIX/runtime/node-runtime.tmp" "$PREFIX/runtime/node/bin/node"
+fi
 
 CMAKE_BIN="$(command -v cmake || true)"
 if [[ -z "$CMAKE_BIN" ]]; then
@@ -231,7 +242,7 @@ cat > "$BIN_DIR/vh-cli" <<EOF2
 export VISITOR_HOME="$PREFIX"
 export PATH="$PREFIX/runtime/node/bin:\$PATH"
 cd "$PREFIX/apps/tui"
-exec "$PREFIX/apps/tui/node_modules/.bin/tsx" "$PREFIX/apps/tui/src/App.tsx" "\$@"
+exec "$NODE_BIN" "$PREFIX/apps/tui/dist/vh-cli.js" "\$@"
 EOF2
 chmod +x "$BIN_DIR/vh-cli"
 
@@ -243,7 +254,7 @@ Runtime directory: $PREFIX/runtime/llama-bin
 Runtime payload: $PREFIX/runtime/libllama-vstrx.so
 llama.cpp commit: $LLAMA_COMMIT
 
-Temporary build source and intermediates were removed. Python and Node runtime dependencies remain inside the installation prefix because vh-cli uses them.
+Temporary build source, Node.js build tooling, TypeScript dependencies, and intermediates were removed. Python dependencies and the bundled runtime remain inside the installation prefix because vh-cli uses them.
 EOF2
 
 log "installed: vh-cli"
