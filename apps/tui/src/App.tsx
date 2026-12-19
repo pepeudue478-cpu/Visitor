@@ -115,7 +115,7 @@ function inferModel(filePath: string, size = 'unknown', detectedArch: string | n
     size,
     arch,
     quant,
-    compatibility: normalizedArch.startsWith('gemma') || normalizedArch === 'llama' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
+    compatibility: normalizedArch.startsWith('gemma') || normalizedArch === 'llama' || normalizedArch === 'qwen2' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
     visitorArtifact: lower.includes('(vstrx)'),
   }
 }
