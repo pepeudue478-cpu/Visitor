@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T07:01:35.449353+00:00",
+  "recorded_at_utc": "2026-12-19T07:13:40.421025+00:00",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": "gemma-3-1b-it-Q4_K_M.gguf",
   "results": [
@@ -86,6 +86,26 @@
     {
       "capability": "real LM Studio negative control and restoration",
       "evidence": "A length-capped Hello request through the same LM Studio server left the artifact hash unchanged at prefix 35b53bb6815a6a6e7a and visitor_records at 12. The backend was then restored byte-cleanly: grafted=false, backup=false, real_soname_library=false."
+    },
+    {
+      "capability": "persistent inactivity clock",
+      "evidence": "Neutral turns now advance the fixed-size plasticity clock whenever live synaptic or structural adaptations exist, without writing ledger state for a neutral first-use artifact. This lets inactivity be measured across independent CLI processes and server restarts."
+    },
+    {
+      "capability": "automatic structural pruning",
+      "evidence": "After an explicit command grew 4096 feed-forward neurons in Llama, eight neutral single-turn CLI invocations produced no user-visible mutation until the inactivity threshold, then automatically pruned all 4096 neurons. The resulting structure record shows n_ff returning from 8448 to 8192 across 16 layers, and ungrafted stock llama.cpp loaded the artifact."
+    },
+    {
+      "capability": "automatic synaptic pruning with byte-exact restoration",
+      "evidence": "An explicit Spanish chemistry adaptation created token embedding mutation vstrx-eb7db128fa0a897e and feed-forward steering vstrx-cb74c8b4ac4493b1. After six and seven inactive turns respectively, Visitor automatically wrote vstrx-prune records and restored both mutated regions byte-exactly from their embedded backups: token_embd.weight rows 11742, 30903, 32056, 52755 and blk.0.ffn_gate.weight rows 896, 6692."
+    },
+    {
+      "capability": "shared adaptation-state refresh",
+      "evidence": "The runtime now rebuilds active synaptic adaptation state from the embedded mutation and prune ledger after acquiring the cross-process model lock, so adaptations created by another compatible process can age and prune consistently."
+    },
+    {
+      "capability": "automatic structural recreation after renewed interest",
+      "evidence": "After the automatic structural prune returned Llama n_ff from 8448 to 8192, five neutral-context marine-biology turns rebuilt repeated interest, produced implicit synaptic adaptations, and at the structural threshold automatically recreated 4096 feed-forward neurons, returning n_ff from 8192 to 8448 without an explicit neuron command."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

@@ -820,6 +820,8 @@ struct mutation_result {
     size_t rows = 0;
     std::string sha_before;
     std::string sha_after;
+    std::vector<int64_t> row_indices;
+    std::vector<uint8_t> backup;
 };
 
 float l2norm(const std::vector<float> & v) {
@@ -931,6 +933,8 @@ mutation_result mutate_rows(const std::filesystem::path & path,
     result.rows = rows.size();
     result.sha_before = sha_before;
     result.sha_after = sha_after;
+    result.row_indices = rows;
+    result.backup = backup;
     try {
         for (size_t idx = 0; idx < rows.size(); ++idx) {
             const uint64_t offset = tensor.data_offset + uint64_t(rows[idx]) * tensor.row_bytes;
@@ -1206,7 +1210,14 @@ void update_interests(vstrx_runtime & runtime, const std::string & user_text) {
         ++info.count;
         info.last_turn = runtime.plastic_turn;
     }
-    if (!terms.empty()) append_interest_state(runtime);
+    bool has_live_plasticity = runtime.structure_generations != 0;
+    for (const auto & adaptation : runtime.adaptation_records) {
+        if (adaptation.active) {
+            has_live_plasticity = true;
+            break;
+        }
+    }
+    if (!terms.empty() || has_live_plasticity) append_interest_state(runtime);
 }
 
 json implicit_adaptation_plan(vstrx_runtime & runtime, const json & mutation_cfg) {
@@ -1335,10 +1346,18 @@ std::string prune_inactive_adaptations(vstrx_runtime & runtime, const json & mut
 void refresh_shared_state(vstrx_runtime & runtime) {
     std::unique_ptr<FILE, file_closer> f(fopen(runtime.model_path.string().c_str(), "rb"));
     if (!f) throw std::runtime_error("cannot refresh Visitor memory");
-    const auto records = read_records(f.get(), {"vstrx-interest", "vstrx-structure"});
+    const auto records = read_records(f.get(), {"vstrx-interest", "vstrx-structure", "vstrx-mutation", "vstrx-prune"});
     runtime.structure_generations = 0;
     runtime.structure_last_turn = 0;
     runtime.structure_growth_per_layer = 0;
+    runtime.adaptations.clear();
+    runtime.adaptation_records.clear();
+    std::set<std::string> pruned_ids;
+    for (const auto & rec : records) {
+        if (rec.type != "vstrx-prune") continue;
+        const json prune = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+        if (!prune.is_discarded()) pruned_ids.insert(json_string(prune, "mutation_id"));
+    }
     for (const auto & rec : records) {
         if (rec.type == "vstrx-interest") {
             runtime.interest_record_offset = rec.offset;
@@ -1368,6 +1387,24 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                 runtime.structure_last_turn = std::max<uint64_t>(runtime.structure_last_turn, uint64_t(json_number(structure, "turn", 0)));
                 runtime.structure_growth_per_layer = uint64_t(json_number(structure, "growth_per_layer", runtime.structure_growth_per_layer));
             }
+        } else if (rec.type == "vstrx-mutation") {
+            const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+            if (mutation.is_discarded()) continue;
+            vstrx_adaptation_state adaptation;
+            adaptation.id = json_string(mutation, "id");
+            adaptation.domain = json_string(mutation, "domain");
+            adaptation.tensor = json_string(mutation, "tensor");
+            adaptation.rows = json_i64s(mutation, "rows");
+            adaptation.terms = json_strings(mutation, "terms");
+            adaptation.active = !adaptation.id.empty() && pruned_ids.count(adaptation.id) == 0;
+            const std::string backup_b64 = json_string(mutation, "backup_b64");
+            if (!backup_b64.empty()) {
+                const std::string decoded = base64::decode(backup_b64);
+                adaptation.backup.assign(decoded.begin(), decoded.end());
+            }
+            runtime.adaptation_records.push_back(std::move(adaptation));
+            const std::string domain = runtime.adaptation_records.back().domain;
+            if (!domain.empty() && runtime.adaptation_records.back().active) ++runtime.adaptations[domain];
         }
     }
 }
@@ -1588,7 +1625,17 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         if (!restart_model()) throw std::runtime_error("could not reload model after mutation");
         turns_since_mutation = 0;
         last_mutation_turn = plastic_turn;
-        ++adaptations[json_string(plan, "domain")];
+        const std::string domain = json_string(plan, "domain");
+        ++adaptations[domain];
+        vstrx_adaptation_state adaptation;
+        adaptation.id = mutated.mutation_id;
+        adaptation.domain = domain;
+        adaptation.tensor = tensor_name;
+        adaptation.rows = mutated.row_indices;
+        adaptation.terms = terms;
+        adaptation.backup = mutated.backup;
+        adaptation.active = true;
+        adaptation_records.push_back(std::move(adaptation));
         append_interest_state(*this);
         out.mutated = true;
         out.mutation_id = mutated.mutation_id;
