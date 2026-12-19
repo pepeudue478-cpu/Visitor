@@ -177,13 +177,23 @@ the verbalization disposition, pushing against the instruction-tuning disclaimer
 prior. Probed values replaced raw token-embedding directions, which do not match the
 residual-stream geometry of late layers.
 
-**Homeostasis.** A fraction (0.5) of the value direction is subtracted from the key
-rows at write time. Once the memory content has been generated, the hidden state
-contains the content direction, key alignment drops, and activation falls — negative
-feedback that breaks the self-sustaining repetition loop of constant-pressure
-injection. This is what allows fraction 0.04 to surface memory in open generation
-with repetition ratios of 0.00-0.13 instead of degenerating (0.81-0.95 without
-homeostasis).
+**Homeostasis.** A fraction (0.5) of the value token's own embedding direction is
+subtracted from the key rows at write time. Once the memory content has been
+generated, the hidden state contains the generated token's embedding direction, key
+alignment drops, and activation falls — negative feedback that breaks the
+self-sustaining repetition loop of constant-pressure injection. The feedback must
+use the token embedding, not the probed sentence direction: what enters the hidden
+state after generation is the generated token itself. This is what allows fraction
+0.04 to surface memory in open generation with low repetition instead of
+degenerating (0.81-0.95 without homeostasis).
+
+**Value selection.** The content term of a fact is chosen semantically: numbers,
+capitalized names, or the most emphasized non-generic term. Digit sequences are
+first-class memory content (lucky numbers, ages, dates); they never reach the
+generic-noun fallback. Facts whose extraction yields no durable content term are
+rejected rather than written degenerate. This matters: a fact stored with a generic
+mass-noun value ("number") injects the bare word into unrelated generation and can
+poison fluency globally — one bad write is worse than ten good ones.
 
 **Lifecycle.** Writes fire on first mention (pattern extraction, English/Spanish, no
 extra inference) or model-mediated semantic extraction. Repetition consolidates
