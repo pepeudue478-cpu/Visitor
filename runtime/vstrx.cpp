@@ -1437,13 +1437,15 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         };
         for (uint64_t col = 0; col < slot_count; ++col) {
             const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
+            const float polarity = (col % 2 == 0) ? 1.0f : -1.0f;
             for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
                 const auto * projection = projection_index == 0 ? &gate : &up;
                 const auto & direction = projection_index == 0 ? semantic_direction : centroid;
                 std::vector<float> vals(static_cast<size_t>(projection->width), 0.0f);
                 const float target_norm = target_norms[projection_index];
                 if (target_norm <= 0 || !std::isfinite(target_norm)) continue;
-                for (size_t i = 0; i < vals.size(); ++i) vals[i] = direction[i] * target_norm;
+                const float sign = projection_index == 0 ? polarity : 1.0f;
+                for (size_t i = 0; i < vals.size(); ++i) vals[i] = direction[i] * target_norm * sign;
                 write_tensor_row_float(f.get(), *projection, int64_t(slot_start + col), vals);
             }
             ++wired;
@@ -1520,7 +1522,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             }
         }
         constexpr uint64_t slots_per_fact = 8;
-        constexpr uint64_t block = 64;
+        constexpr uint64_t block = 256;
         if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
             const auto gate0 = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
             const uint64_t width = uint64_t(gate0.rows);
@@ -2941,7 +2943,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", true)) {
             std::string memory_error;
-            const double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.0002);
+            const double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.02);
             if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error)) {
                 memory_slots_write_done = true;
             } else {
