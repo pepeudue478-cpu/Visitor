@@ -98,3 +98,16 @@ Experiments on gemma-3-1b with logprob-delta measurement (n_probs=1500, mutated 
 4. First associative recall evidence: fact "my favorite food is pizza" at fraction 2.0 -> probe "The person talking to you prefers eating" surfaces ` pizza` as TOP-1 token (-0.99) vs control -5.30. Content emerges from user context alone.
 5. Selectivity defect: keys mixing content terms (food/pizza) fire in neutral food contexts ("breakfast" embeddings correlate). Fix: user-reference-only keys (user/you/your/preference); content keys behind VSTRX_MEMORY_CONTENT_KEYS opt-in.
 6. Open: suppression anomaly (some user probes show pizza lower than control), neutral leakage at high fractions, consistency across phrasings. Values are now written in all layers while keys wire only in the early range (VSTRX_MEMORY_LAYERS env).
+
+## Milestone validated 2026-12-19 evening (local research build)
+
+Geometry that works: gamma-corrected calibrated hidden-state keys wired in the LAST layers (22-27 of 26-layer gemma), values written in all layers, static user-reference keys removed from late wiring, fraction sweet spot 0.02-0.05.
+
+Evidence (forced-choice logprob deltas, mutated vs control, n_probs=1500):
+- pizza fact @0.05: fc2 pizza -0.32 vs -3.54 (x25 boost, top-1), fc3 -0.15 vs -1.37 (top-1); userctx generation coherently discusses pizza; neutral generation fully intact.
+- sushi fact @0.03 (stereotype-free validation): sushi boost x7-15 across all probes while control keeps pizza/spicy; neutral intact; sushi surfaces in open generation about user tastes.
+- fraction 0.1: generation collapses into repetition; 0.02-0.05 is the viable band on gemma-3-1b.
+
+Mechanism summary: keys fire at generation positions when context is about the user (calibrated against answer-position contexts), values decode directly because injection is near the output head. No positional attention transport required - this was the decisive geometry change.
+
+Open problems: fluency degradation in user contexts at higher fractions, topic-selectivity across multiple facts (all facts currently share user-context keys), auto-calibration of fraction per model, validation at 3B+ scale.
