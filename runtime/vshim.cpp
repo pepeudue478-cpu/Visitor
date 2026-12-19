@@ -360,12 +360,19 @@ llama_model * load_fresh_model(const std::string & path) {
         auto params_fn = real_model_default_params_v0();
         auto fn = real_load_v0();
         if (!params_fn || !fn) return nullptr;
-        return fn(path.c_str(), params_fn());
+        auto params = params_fn();
+        params.n_gpu_layers = 0;
+        params.use_extra_bufts = false;
+        return fn(path.c_str(), params);
     }
     auto params_fn = real_model_default_params();
     auto fn = real_load();
     if (!params_fn || !fn) return nullptr;
-    return fn(path.c_str(), params_fn());
+    auto params = params_fn();
+    params.n_gpu_layers = 0;
+    params.use_extra_bufts = false;
+    params.load_mtp = false;
+    return fn(path.c_str(), params);
 }
 
 vstrx_json probe_model(const vstrx_json & body) {

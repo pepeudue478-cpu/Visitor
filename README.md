@@ -116,7 +116,7 @@ Embedded runtime payload SHA-256:
 <details>
 <summary><strong>Important evidence boundary</strong></summary>
 
-The real LM Studio application was validated locally through its actual dynamically linked llama.cpp backend. The validation used LM Studio 0.4.31, backend `llama.cpp-linux-x86_64-avx2-2.89.0`, the `lms` CLI, and an OpenAI-compatible request against the running server. LM Studio was not modified as an application; Visitor installed its documented runtime graft into the backend library and restored the original library after validation.
+The real LM Studio application was validated locally through its actual dynamically linked llama.cpp backend. The validation used LM Studio 0.4.31, backend `llama.cpp-linux-x86_64-avx2-2.89.0`, the `lms` CLI, and OpenAI-compatible requests against the running server. Besides positive and negative adaptation controls, the backend completed structural growth, fresh-model neutral probing, restart-time calibration, and clean restoration. LM Studio was not modified as an application; Visitor installed its documented runtime graft into the backend library and restored the original library after validation.
 
 </details>
 
@@ -232,7 +232,7 @@ A mutation request is not treated as a successful mutation. Visitor validates th
 | Stock llama.cpp release `b8861` `llama-cli` | Validated with `libllama.so.0`. |
 | Stock llama.cpp release `b8861` `llama-server` | Validated through an OpenAI-compatible chat completion. |
 | LM Studio-style dynamic backend layout | Validated in a faithful unversioned `libllama.so` fixture. |
-| Real LM Studio application | Validated in LM Studio 0.4.31 through backend `llama.cpp-linux-x86_64-avx2-2.89.0`; length-capped positive and negative chat completions were tested. |
+| Real LM Studio application | Validated in LM Studio 0.4.31 through backend `llama.cpp-linux-x86_64-avx2-2.89.0`; length-capped adaptation controls plus structural growth, neutral probing, restart-time calibration, and clean restoration were tested. |
 | OpenCode or other clients using dynamic llama.cpp | Expected to work when they use the grafted llama.cpp runtime; client-specific validation is pending. |
 | Statically linked llama.cpp binaries | Unsupported. The dynamic-library graft cannot interpose symbols inside a static executable. |
 | Non-llama.cpp runtimes | Unsupported at this stage. |
@@ -287,7 +287,7 @@ vh-cli
 
 The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the hash-verified pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
 
-Required host tools are `python3`, `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
+Required host tools are Python 3.10+ (as `python3`), `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates. If Python venv support lacks `ensurepip`, the installer uses a hash-verified pip wheel inside the isolated environment instead of modifying system Python.
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
 
