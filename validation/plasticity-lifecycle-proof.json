@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T09:38:00Z",
+  "recorded_at_utc": "2026-12-19T10:55:00Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": {
     "path": "local validation artifact (not distributed)",
@@ -172,6 +172,10 @@
     {
       "capability": "user-directed grouped adaptation reversal",
       "evidence": "A SmolLM2 chemistry adaptation wrote token-embedding mutation vstrx-ce66dbd6d4aa28c1 and companion feed-forward mutation vstrx-00717e56c0d900a6 with the same operation_turn. The user request \"Please undo that adaptation.\" reversed both records byte-exactly in one grouped reversal and appended two vstrx-prune audit records; a repeated reversal found no active adaptation. Artifact sha256 22a9db589dd0d76dfe8825371a76222d3a24693332d53811ccda48d798bfc3e5."
+    },
+    {
+      "capability": "neutral-probe calibration and guarded consolidation",
+      "evidence": "A final-runtime SmolLM2 artifact captured two neutral baseline probe reports before feed-forward growth, stored them in vstrx-wiring, and calibrated the newly wired neurons on first reload. The initial output fraction 0.00002 passed as wiring-neutral-probe-pass. Two subsequent marine-biology turns consolidated output synapses to 0.00004 and then 0.00008 through vstrx-consolid records, while neutral validation remained within the stored behavioral envelope. Artifact sha256 7d7fec2697ae52c389e4dc495c380e3bf39f619a20a56ed567243cdcc8eaf867."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

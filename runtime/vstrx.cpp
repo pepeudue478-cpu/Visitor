@@ -1134,7 +1134,7 @@ float measure_tensor_row_norm(FILE * f, const gguf_tensor_info & tensor, int64_t
     return float(total / double(samples));
 }
 
-uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms) {
+uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms, double output_fraction, const json & neutral_baseline) {
     if (growth == 0 || trigger_terms.empty()) return 0;
     const auto tokenizer_tokens = load_tokens(runtime.model_path);
     auto token_rows = select_token_rows(tokenizer_tokens, trigger_terms, 1, 4);
@@ -1178,7 +1178,7 @@ uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const
 
     uint64_t wired_neurons = 0;
     const double input_blend = 0.9;
-    const double output_fraction = 0.002;
+    if (output_fraction <= 0 || !std::isfinite(output_fraction)) throw std::runtime_error("invalid initial grown-neuron output fraction");
     for (uint64_t layer = 0; layer < layout.layers; ++layer) {
         const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
         const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
@@ -1285,6 +1285,7 @@ uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const
     record["neurons"] = wired_neurons;
     record["token_rows"] = token_rows;
     record["trigger_terms"] = trigger_terms;
+    record["neutral_baseline"] = neutral_baseline;
     record["input_blend"] = input_blend;
     record["input_scaling"] = "mean norm of existing projection rows";
     record["direction_centering"] = "tokenizer-centroid projection removed from gate directions before normalization; up projections use the centroid as a common-mode carrier; output directions preserve token embedding orientation";
@@ -1295,9 +1296,9 @@ uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const
     return wired_neurons;
 }
 
-uint64_t wire_grown_neurons(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms) {
+uint64_t wire_grown_neurons(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms, double output_fraction, const json & neutral_baseline) {
     try {
-        return wire_grown_neurons_impl(runtime, growth, trigger_terms);
+        return wire_grown_neurons_impl(runtime, growth, trigger_terms, output_fraction, neutral_baseline);
     } catch (...) {
         try {
             const gguf_layout layout = scan_gguf_layout(runtime.model_path);
@@ -1328,16 +1329,17 @@ uint64_t wire_grown_neurons(vstrx_runtime & runtime, uint64_t growth, const std:
     }
 }
 
-void scale_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth, double factor) {
+struct tail_backup {
+    uint64_t offset = 0;
+    std::vector<uint8_t> bytes;
+};
+
+void scale_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth, double factor, std::vector<tail_backup> * external_backups = nullptr) {
     if (growth == 0 || factor <= 0 || !std::isfinite(factor)) throw std::runtime_error("invalid grown-neuron consolidation scale");
     const gguf_layout layout = scan_gguf_layout(runtime.model_path);
     FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
     if (!raw) throw std::runtime_error("cannot open model for grown-neuron consolidation");
     std::unique_ptr<FILE, file_closer> f(raw);
-    struct tail_backup {
-        uint64_t offset = 0;
-        std::vector<uint8_t> bytes;
-    };
     std::vector<tail_backup> backups;
     try {
         for (uint64_t layer = 0; layer < layout.layers; ++layer) {
@@ -1392,6 +1394,7 @@ void scale_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth, double
 #else
         fsync(fileno(f.get()));
 #endif
+        if (external_backups) *external_backups = std::move(backups);
     } catch (...) {
         for (const auto & backup : backups) write_exact(f.get(), backup.offset, backup.bytes.data(), backup.bytes.size());
         fflush(f.get());
@@ -1404,9 +1407,52 @@ void scale_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth, double
     }
 }
 
+void zero_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth) {
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for grown-neuron neutralization");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        const auto down = find_tensor(runtime.model_path, "blk." + std::to_string(layer) + ".ffn_down.weight");
+        const int64_t old_width = down.width - int64_t(growth);
+        if (old_width <= 0) throw std::runtime_error("grown-neuron neutralization shape mismatch");
+        const size_t old_row_bytes = ggml_row_size(down.type, old_width);
+        const size_t tail_bytes = ggml_row_size(down.type, int64_t(growth));
+        const std::vector<uint8_t> zeros(tail_bytes);
+        for (int64_t row = 0; row < down.rows; ++row) {
+            if (!write_exact(f.get(), down.data_offset + uint64_t(row) * down.row_bytes + old_row_bytes, zeros.data(), zeros.size())) {
+                throw std::runtime_error("cannot neutralize grown-neuron output synapses");
+            }
+        }
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush grown-neuron neutralization");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+}
+
+void restore_tail_backups(const std::filesystem::path & path, const std::vector<tail_backup> & backups) {
+    FILE * raw = fopen(path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for tail restoration");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    for (const auto & backup : backups) {
+        if (!write_exact(f.get(), backup.offset, backup.bytes.data(), backup.bytes.size())) {
+            throw std::runtime_error("cannot restore grown-neuron output synapses");
+        }
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush tail restoration");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+}
+
 std::string format_decimal(double value) {
     std::ostringstream out;
-    out << std::fixed << std::setprecision(4) << value;
+    out << std::fixed << std::setprecision(8) << value;
     std::string text = out.str();
     while (!text.empty() && text.back() == '0') text.pop_back();
     if (!text.empty() && text.back() == '.') text.pop_back();
@@ -1414,8 +1460,184 @@ std::string format_decimal(double value) {
 }
 
 void append_interest_state(vstrx_runtime & runtime);
+std::string lower_ascii(std::string text);
+std::vector<std::string> ascii_words(const std::string & text);
 
-double consolidate_grown_neurons(vstrx_runtime & runtime, const json & structure_cfg) {
+std::string probe_plain_text(const std::function<json(const json &)> & probe_model, const std::string & user_text) {
+    try {
+        json body = json::object();
+        body["messages"] = json::array({{{"role", "user"}, {"content", user_text}}});
+        body["temperature"] = 0;
+        body["max_tokens"] = 48;
+        body["n_predict"] = 48;
+        body["stream"] = false;
+        body["fresh_model"] = true;
+        body["raw_prompt"] = true;
+        const json response = probe_model(body);
+        return response.at("choices").at(0).at("message").at("content").get<std::string>();
+    } catch (...) {
+        return "";
+    }
+}
+
+bool repetitive_text(const std::string & text) {
+    const auto words = ascii_words(text);
+    if (words.size() < 6) return false;
+    for (size_t period = 1; period <= 4; ++period) {
+        if (words.size() < period * 3) continue;
+        std::map<std::string, size_t> counts;
+        for (size_t start = 0; start + period <= words.size(); ++start) {
+            std::string key;
+            for (size_t i = 0; i < period; ++i) {
+                if (!key.empty()) key += '';
+                key += words[start + i];
+            }
+            ++counts[key];
+        }
+        for (const auto & item : counts) {
+            if (item.second >= 3 && item.second * period >= 6 && item.second * period * 2 >= words.size()) return true;
+        }
+    }
+    return false;
+}
+
+double word_overlap_similarity(const std::string & a, const std::string & b) {
+    std::map<std::string, size_t> left;
+    size_t left_total = 0;
+    for (const auto & word : ascii_words(a)) {
+        ++left[word];
+        ++left_total;
+    }
+    size_t intersection = 0;
+    size_t right_total = 0;
+    for (const auto & word : ascii_words(b)) {
+        ++right_total;
+        auto it = left.find(word);
+        if (it != left.end() && it->second > 0) {
+            --it->second;
+            ++intersection;
+        }
+    }
+    if (left_total + right_total == 0) return 1;
+    return double(2 * intersection) / double(left_total + right_total);
+}
+
+std::string trim_copy(std::string text) {
+    text.erase(text.begin(), std::find_if(text.begin(), text.end(), [](unsigned char c) { return !std::isspace(c); }));
+    text.erase(std::find_if(text.rbegin(), text.rend(), [](unsigned char c) { return !std::isspace(c); }).base(), text.end());
+    return text;
+}
+
+struct neutral_probe_report {
+    std::string prompt;
+    std::string text;
+    bool empty = true;
+    bool repetitive = false;
+    bool domain_leak = false;
+    size_t words = 0;
+};
+
+const std::vector<std::string> & neutral_probe_prompts() {
+    static const std::vector<std::string> probes = {
+        "Hello. How are you today?",
+        "What is two plus two?",
+    };
+    return probes;
+}
+
+neutral_probe_report analyze_neutral_response(const std::string & prompt, const std::string & response, const std::vector<std::string> & trigger_terms) {
+    neutral_probe_report report;
+    report.prompt = prompt;
+    report.text = trim_copy(response);
+    report.empty = report.text.empty();
+    report.repetitive = repetitive_text(report.text);
+    report.words = ascii_words(report.text).size();
+    const std::string lower = lower_ascii(report.text);
+    for (const std::string & term : trigger_terms) {
+        if (term.size() >= 4 && lower.find(term) != std::string::npos) {
+            report.domain_leak = true;
+            break;
+        }
+    }
+    return report;
+}
+
+json neutral_report_json(const neutral_probe_report & report) {
+    return {
+        {"prompt", report.prompt},
+        {"text", report.text.substr(0, 240)},
+        {"empty", report.empty},
+        {"repetitive", report.repetitive},
+        {"domain_leak", report.domain_leak},
+        {"words", report.words},
+    };
+}
+
+json collect_neutral_baseline(const std::function<json(const json &)> & probe_model, const std::vector<std::string> & trigger_terms) {
+    json out = json::array();
+    for (const std::string & probe : neutral_probe_prompts()) {
+        const auto report = analyze_neutral_response(probe, probe_plain_text(probe_model, probe), trigger_terms);
+        if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx neutral baseline: %.160s]\n", report.text.c_str());
+        out.push_back(neutral_report_json(report));
+    }
+    return out;
+}
+
+std::vector<neutral_probe_report> neutral_reports_from_json(const json & items) {
+    std::vector<neutral_probe_report> reports;
+    if (!items.is_array()) return reports;
+    for (const auto & item : items) {
+        neutral_probe_report report;
+        report.prompt = json_string(item, "prompt");
+        report.text = json_string(item, "text");
+        report.empty = json_bool(item, "empty", true);
+        report.repetitive = json_bool(item, "repetitive", false);
+        report.domain_leak = json_bool(item, "domain_leak", false);
+        report.words = size_t(json_number(item, "words", 0));
+        if (!report.prompt.empty()) reports.push_back(std::move(report));
+    }
+    return reports;
+}
+
+bool neutral_report_unsafe(const neutral_probe_report & report, const std::vector<neutral_probe_report> & baseline) {
+    const auto base = std::find_if(baseline.begin(), baseline.end(), [&](const neutral_probe_report & item) {
+        return item.prompt == report.prompt;
+    });
+    if (base == baseline.end()) return report.empty || report.repetitive || report.domain_leak;
+    if (report.empty && !base->empty) return true;
+    if (report.repetitive && !base->repetitive) return true;
+    if (report.domain_leak && !base->domain_leak) return true;
+    if (base->words >= 6 && report.words < std::max<size_t>(2, base->words / 4)) return true;
+    if (base->words >= 6 && report.words >= 2 && word_overlap_similarity(base->text, report.text) < 0.15) return true;
+    return false;
+}
+
+bool neutral_probe_unsafe(const std::function<json(const json &)> & probe_model, const std::vector<std::string> & trigger_terms,
+                          const json & baseline_json = json::array()) {
+    const auto baseline = neutral_reports_from_json(baseline_json);
+    for (const std::string & probe : neutral_probe_prompts()) {
+        const auto report = analyze_neutral_response(probe, probe_plain_text(probe_model, probe), trigger_terms);
+        if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx neutral probe: %.160s]\n", report.text.c_str());
+        if (neutral_report_unsafe(report, baseline)) return true;
+    }
+    return false;
+}
+
+void append_calibration_record(vstrx_runtime & runtime, const std::string & action, double previous, double current) {
+    json record = json::object();
+    record["action"] = action;
+    record["turn"] = runtime.plastic_turn;
+    record["wiring_turn"] = runtime.structure_wiring_turn;
+    record["growth_per_layer"] = runtime.structure_growth_per_layer;
+    record["trigger_terms"] = runtime.structure_trigger_terms;
+    record["previous_fraction"] = previous;
+    record["output_fraction"] = current;
+    const std::string dumped = record.dump();
+    append_record(runtime.model_path, "vstrx-calib", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+}
+
+double consolidate_grown_neurons(vstrx_runtime & runtime, const json & structure_cfg,
+                                 const std::function<json(const json &)> * probe_model = nullptr) {
     if (runtime.structure_growth_per_layer == 0 || runtime.structure_trigger_terms.empty()) return 0;
     if (runtime.structure_last_turn == runtime.plastic_turn) return 0;
     bool used = false;
@@ -1425,13 +1647,20 @@ double consolidate_grown_neurons(vstrx_runtime & runtime, const json & structure
     }
     if (!used) return 0;
     double current = runtime.structure_output_fraction;
-    if (current <= 0) current = 0.002;
+    if (current <= 0) return 0;
     const double cap = json_number(structure_cfg, "consolidation_cap", 0.004);
     if (current >= cap) return 0;
     const double factor = json_number(structure_cfg, "consolidation_factor", 2.0);
     const double target = std::min(cap, current * factor);
     if (target <= current || !std::isfinite(target)) return 0;
-    scale_grown_neuron_outputs(runtime, runtime.structure_growth_per_layer, target / current);
+    const bool calibrate = json_bool(structure_cfg, "probe_calibration", true) && probe_model != nullptr;
+    std::vector<tail_backup> backups;
+    scale_grown_neuron_outputs(runtime, runtime.structure_growth_per_layer, target / current, calibrate ? &backups : nullptr);
+    if (calibrate && neutral_probe_unsafe(*probe_model, runtime.structure_trigger_terms, runtime.structure_neutral_baseline)) {
+        restore_tail_backups(runtime.model_path, backups);
+        append_calibration_record(runtime, "consolidation-rejected-neutral-probe", current, current);
+        return 0;
+    }
     runtime.structure_output_fraction = target;
     ++runtime.structure_consolidations;
     append_interest_state(runtime);
@@ -1447,6 +1676,52 @@ double consolidate_grown_neurons(vstrx_runtime & runtime, const json & structure
     const std::string dumped = record.dump();
     append_record(runtime.model_path, "vstrx-consolid", std::vector<uint8_t>(dumped.begin(), dumped.end()));
     return target;
+}
+
+bool calibrate_unchecked_wiring(vstrx_runtime & runtime, const json & structure_cfg,
+                                 const std::function<json(const json &)> & probe_model,
+                                 vstrx_result & out) {
+    if (!json_bool(structure_cfg, "probe_calibration", true)) return false;
+    if (runtime.structure_growth_per_layer == 0 || runtime.structure_wiring_turn == 0) return false;
+    if (runtime.structure_calibrated_turn >= runtime.structure_wiring_turn) return false;
+    const double initial = runtime.structure_output_fraction;
+    if (!neutral_probe_unsafe(probe_model, runtime.structure_trigger_terms, runtime.structure_neutral_baseline)) {
+        runtime.structure_calibrated_turn = runtime.structure_wiring_turn;
+        append_calibration_record(runtime, "wiring-neutral-probe-pass", initial, initial);
+        out.mutated = true;
+        out.message = "vstrx validated grown neurons with neutral probes";
+        return true;
+    }
+
+    const double factor = std::clamp(json_number(structure_cfg, "calibration_factor", 0.25), 0.01, 0.9);
+    const int steps = std::clamp(int(json_number(structure_cfg, "calibration_steps", 8)), 1, 16);
+    double current = initial;
+    bool unsafe = true;
+    for (int step = 0; step < steps && unsafe; ++step) {
+        scale_grown_neuron_outputs(runtime, runtime.structure_growth_per_layer, factor);
+        current *= factor;
+        runtime.structure_output_fraction = current;
+        unsafe = neutral_probe_unsafe(probe_model, runtime.structure_trigger_terms, runtime.structure_neutral_baseline);
+    }
+    std::string action;
+    if (unsafe) {
+        zero_grown_neuron_outputs(runtime, runtime.structure_growth_per_layer);
+        current = 0;
+        runtime.structure_output_fraction = 0;
+        action = "wiring-neutralized-after-probe-failure";
+    } else {
+        action = "wiring-calibrated-by-neutral-probes";
+    }
+    append_interest_state(runtime);
+    runtime.structure_calibrated_turn = runtime.structure_wiring_turn;
+    append_calibration_record(runtime, action, initial, current);
+    out.mutated = true;
+    if (current == 0) {
+        out.message = "vstrx neutralized unsafe grown-neuron wiring after neutral probe validation";
+    } else {
+        out.message = "vstrx calibrated grown-neuron output fraction to " + format_decimal(current) + " with neutral probes";
+    }
+    return true;
 }
 
 json extract_inner_json(const std::string & text) {
@@ -1810,12 +2085,15 @@ std::string prune_inactive_adaptations(vstrx_runtime & runtime, const json & mut
 void refresh_shared_state(vstrx_runtime & runtime) {
     std::unique_ptr<FILE, file_closer> f(fopen(runtime.model_path.string().c_str(), "rb"));
     if (!f) throw std::runtime_error("cannot refresh Visitor memory");
-    const auto records = read_records(f.get(), {"vstrx-interest", "vstrx-structure", "vstrx-mutation", "vstrx-prune"});
+    const auto records = read_records(f.get(), {"vstrx-interest", "vstrx-structure", "vstrx-mutation", "vstrx-prune", "vstrx-wiring", "vstrx-calib"});
     runtime.structure_generations = 0;
     runtime.structure_last_turn = 0;
     runtime.structure_growth_per_layer = 0;
     runtime.structure_output_fraction = 0;
     runtime.structure_consolidations = 0;
+    runtime.structure_wiring_turn = 0;
+    runtime.structure_calibrated_turn = 0;
+    runtime.structure_neutral_baseline = json::array();
     runtime.structure_trigger_terms.clear();
     runtime.adaptations.clear();
     runtime.adaptation_records.clear();
@@ -1857,6 +2135,15 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                 runtime.structure_growth_per_layer = uint64_t(json_number(structure, "growth_per_layer", runtime.structure_growth_per_layer));
                 runtime.structure_trigger_terms = json_strings(structure, "trigger_terms");
             }
+        } else if (rec.type == "vstrx-wiring") {
+            const json wiring = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+            if (!wiring.is_discarded()) {
+                runtime.structure_wiring_turn = std::max<uint64_t>(runtime.structure_wiring_turn, uint64_t(json_number(wiring, "turn", 0)));
+                runtime.structure_neutral_baseline = wiring.value("neutral_baseline", json::array());
+            }
+        } else if (rec.type == "vstrx-calib") {
+            const json calibration = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+            if (!calibration.is_discarded()) runtime.structure_calibrated_turn = std::max<uint64_t>(runtime.structure_calibrated_turn, uint64_t(json_number(calibration, "wiring_turn", 0)));
         } else if (rec.type == "vstrx-mutation") {
             const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
             if (mutation.is_discarded()) continue;
@@ -1887,7 +2174,7 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
         model_path = std::filesystem::absolute(path);
         std::unique_ptr<FILE, file_closer> f(fopen(model_path.string().c_str(), "rb"));
         if (!f) throw std::runtime_error("cannot open model file");
-        const auto records = read_records(f.get(), {"vstrx", "vstrx-interest", "vstrx-mutation", "vstrx-prune", "vstrx-structure"});
+        const auto records = read_records(f.get(), {"vstrx", "vstrx-interest", "vstrx-mutation", "vstrx-prune", "vstrx-structure", "vstrx-wiring", "vstrx-calib"});
         const auto it = std::find_if(records.rbegin(), records.rend(), [](const visitor_record & rec) {
             return rec.type == "vstrx";
         });
@@ -1934,6 +2221,15 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                     structure_growth_per_layer = uint64_t(json_number(structure, "growth_per_layer", structure_growth_per_layer));
                     structure_trigger_terms = json_strings(structure, "trigger_terms");
                 }
+            } else if (rec.type == "vstrx-wiring") {
+                const json wiring = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+                if (!wiring.is_discarded()) {
+                    structure_wiring_turn = std::max<uint64_t>(structure_wiring_turn, uint64_t(json_number(wiring, "turn", 0)));
+                    structure_neutral_baseline = wiring.value("neutral_baseline", json::array());
+                }
+            } else if (rec.type == "vstrx-calib") {
+                const json calibration = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
+                if (!calibration.is_discarded()) structure_calibrated_turn = std::max<uint64_t>(structure_calibrated_turn, uint64_t(json_number(calibration, "wiring_turn", 0)));
             } else if (rec.type == "vstrx-mutation") {
                 const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
                 if (mutation.is_discarded()) continue;
@@ -1982,6 +2278,11 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         update_interests(*this, user_text);
         const json mutation_cfg = op.value("mutation", json::object());
         const json structure_cfg = op.value("structure", json::object());
+        if (structural_reload_required) {
+            out.message = "vstrx structural plasticity requires a model reload; skipping further plasticity in this process";
+            return out;
+        }
+        if (calibrate_unchecked_wiring(*this, structure_cfg, probe_model, out)) return out;
         if (generation_repetitive) {
             if (structure_growth_per_layer != 0 && structure_output_fraction > 0.00001) {
                 const double current = structure_output_fraction;
@@ -2054,7 +2355,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             return out;
         }
         if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune) {
-            const double consolidated = consolidate_grown_neurons(*this, structure_cfg);
+            const double consolidated = consolidate_grown_neurons(*this, structure_cfg, &probe_model);
             if (consolidated > 0) {
                 out.mutated = true;
                 out.message = "vstrx consolidated grown neurons to output fraction " + format_decimal(consolidated);
@@ -2075,6 +2376,10 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             structure_output_fraction = 0;
             structure_consolidations = 0;
             structure_trigger_terms.clear();
+            structure_neutral_baseline = json::array();
+            structure_wiring_turn = 0;
+            structure_calibrated_turn = 0;
+            structural_reload_required = true;
             structure_last_turn = plastic_turn;
             append_interest_state(*this);
             out.mutated = true;
@@ -2094,17 +2399,23 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             } else if (explicit_structural_growth) {
                 trigger_terms = interest_terms(user_text, 4);
             }
+            json neutral_baseline = json::array();
+            if (json_bool(structure_cfg, "probe_calibration", true)) neutral_baseline = collect_neutral_baseline(probe_model, trigger_terms);
             const uint64_t added = grow_feed_forward_neurons(*this, growth, trigger_terms);
             uint64_t wired = 0;
             std::string wiring_error;
             try {
-                wired = wire_grown_neurons(*this, growth, trigger_terms);
+                wired = wire_grown_neurons(*this, growth, trigger_terms, json_number(structure_cfg, "initial_output_fraction", 0.00002), neutral_baseline);
             } catch (const std::exception & e) {
                 wiring_error = e.what();
             }
             ++structure_generations;
             structure_growth_per_layer = growth;
             structure_trigger_terms = trigger_terms;
+            structure_neutral_baseline = neutral_baseline;
+            structure_wiring_turn = wired != 0 ? plastic_turn : 0;
+            structure_calibrated_turn = 0;
+            structural_reload_required = true;
             structure_last_turn = plastic_turn;
             append_interest_state(*this);
             out.mutated = true;
