@@ -784,7 +784,10 @@ function App() {
       }
       if (key.return) {
         const item = detailItems[detailIndexRef.current].id
-        if (item === 'execute' && selected?.compatibility !== 'unsupported' && !selected?.visitorArtifact) setScreen('injecting')
+        if (item === 'execute' && selected?.compatibility !== 'unsupported') {
+          if (selected?.visitorArtifact) setNotice('Artifact already carries Visitor; execution re-verifies and updates it in place.')
+          setScreen('injecting')
+        }
         if (item === 'install-graft') {
           if (!existsSync(outputPath)) {
             setNotice('Execute Visitor first so the graft payload exists inside the output artifact.')
