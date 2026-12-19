@@ -1923,13 +1923,16 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         const bool probe_values_enabled = value_mode == nullptr || std::string(value_mode) != "off";
         if (probe_model != nullptr && probe_values_enabled && !content_terms.empty()) {
             const std::string & term = content_terms.back();
+            // value probing uses first-person frames the model can actually enter:
+            // the first response token is locked to "I" by the assistant prior, so only
+            // frames starting with "I" are reachable continuations for verbalized recall
             std::vector<std::string> pos = {
-                "I really like " + term + ".",
-                term + " is wonderful.",
-                "People enjoy " + term + " a lot.",
-                "She always prefers " + term + ".",
-                "Your favorite is " + term + ".",
-                "You love " + term + " most of all.",
+                "I believe you love " + term + ".",
+                "I think you mentioned " + term + ".",
+                "I remember you prefer " + term + ".",
+                "I recall you really like " + term + ".",
+                "I believe your favorite is " + term + ".",
+                "I know you enjoy " + term + ".",
             };
             std::vector<std::string> negv = {
                 "I don't have access to personal information.",
