@@ -56,6 +56,10 @@ struct vstrx_runtime {
     std::map<std::string, vstrx_interest> interests;
     std::map<std::string, uint64_t> adaptations;
     std::vector<vstrx_adaptation_state> adaptation_records;
+    uint64_t memory_block_start = 0;
+    uint64_t memory_slots_total = 0;
+    uint64_t memory_slots_used = 0;
+    std::vector<std::string> memory_fact_keys;
 
     bool load(const std::string & path, std::string & error);
     vstrx_result post_turn(const std::string & user_text,
