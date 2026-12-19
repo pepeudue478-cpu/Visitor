@@ -1744,6 +1744,34 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             fprintf(stderr, "]\n");
         }
         const std::string key = memory_fact_key(content_terms);
+        // memory update: a new fact sharing exactly one topic term with an existing fact
+        // but differing in content replaces it (the user corrected or changed the fact)
+        for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
+            const std::string & existing = runtime.memory_fact_keys[fi];
+            if (existing.empty() || existing == key) continue;
+            auto split_pipe = [](const std::string & s) {
+                std::vector<std::string> out; std::string cur;
+                for (char c : s) { if (c == '|') { if (!cur.empty()) out.push_back(cur); cur.clear(); } else cur.push_back(c); }
+                if (!cur.empty()) out.push_back(cur);
+                return out;
+            };
+            const auto new_parts = split_pipe(key);
+            const auto old_parts = split_pipe(existing);
+            std::vector<std::string> shared;
+            for (const auto & p : new_parts) for (const auto & q : old_parts) if (p == q) shared.push_back(p);
+            if (shared.size() == 1 && fi < runtime.memory_fact_slots.size()) {
+                zero_ffn_rows(runtime, runtime.memory_fact_slots[fi], 8);
+                json urecord = json::object();
+                urecord["format"] = "vstrx.memory-update.v0";
+                urecord["turn"] = runtime.plastic_turn;
+                urecord["replaced"] = existing;
+                urecord["by"] = key;
+                const std::string udumped = urecord.dump();
+                append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(udumped.begin(), udumped.end()));
+                runtime.memory_fact_keys[fi].clear();
+                if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx memory update: %s replaced by %s]\n", existing.c_str(), key.c_str());
+            }
+        }
         for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
             if (runtime.memory_fact_keys[fi] != key) continue;
             if (fi < runtime.memory_fact_slots.size()) {
