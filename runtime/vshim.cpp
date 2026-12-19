@@ -148,6 +148,11 @@ set_sampler_fn real_set_sampler() { REAL_SYM("llama_set_sampler", set_sampler_fn
 model_vocab_fn real_model_vocab() { REAL_SYM("llama_model_get_vocab", model_vocab_fn); }
 vocab_eog_fn real_vocab_eog() { REAL_SYM("llama_vocab_is_eog", vocab_eog_fn); }
 token_piece_fn real_token_piece() { REAL_SYM("llama_token_to_piece", token_piece_fn); }
+using embeddings_ith_fn = float * (*)(llama_context *, int32_t);
+using n_embd_fn = int32_t (*)(const llama_model *);
+embeddings_ith_fn real_embeddings_ith() { REAL_SYM("llama_get_embeddings_ith", embeddings_ith_fn); }
+using embeddings_seq_fn = float * (*)(llama_context *, int32_t, size_t *);
+n_embd_fn real_n_embd() { REAL_SYM("llama_model_n_embd", n_embd_fn); }
 meta_fn real_meta() { REAL_SYM("llama_model_meta_val_str", meta_fn); }
 model_default_params_fn real_model_default_params() { REAL_SYM("llama_model_default_params", model_default_params_fn); }
 model_default_params_fn_v0 real_model_default_params_v0() { REAL_SYM("llama_model_default_params", model_default_params_fn_v0); }
@@ -380,6 +385,8 @@ std::string run_model_json(llama_model * model, const std::string & system, cons
     return out;
 }
 
+std::vector<float> run_model_embeddings(llama_model * model, const std::string & text);
+
 llama_model * load_fresh_model(const std::string & path) {
     if (path.empty()) return nullptr;
     if (detect_abi() == shim_abi::v0) {
@@ -426,6 +433,13 @@ vstrx_json probe_model(const vstrx_json & body) {
         std::lock_guard<std::mutex> lock(g_mutex);
         model = g_model;
     }
+    if (body.contains("mode") && body.at("mode").is_string() && body.at("mode").get<std::string>() == "embeddings") {
+        const std::vector<float> emb = run_model_embeddings(model, user);
+        if (fresh_model && model && real_model_free()) real_model_free()(model);
+        vstrx_json out = vstrx_json::object();
+        out["embeddings"] = emb;
+        return out;
+    }
     bool raw_prompt = false;
     if (body.contains("raw_prompt") && body.at("raw_prompt").is_boolean()) raw_prompt = body.at("raw_prompt").get<bool>();
     int max_tokens = 192;
@@ -441,6 +455,82 @@ vstrx_json probe_model(const vstrx_json & body) {
             {"content", content}
         }}
     }});
+    return out;
+}
+
+std::vector<float> run_model_embeddings(llama_model * model, const std::string & text) {
+    const bool embug = getenv("VSHIM_DEBUG") != nullptr;
+    std::vector<float> out;
+    if (!model) { if (embug) fprintf(stderr, "[vstrx emb probe: no model]\n"); return out; }
+    auto free_ctx = real_free_ctx();
+    auto tok = real_tokenize();
+    auto vocab_fn = real_model_vocab();
+    auto emb_fn = real_embeddings_ith();
+    auto dim_fn = real_n_embd();
+    if (!free_ctx || !tok || !vocab_fn || !emb_fn || !dim_fn) {
+        if (embug) fprintf(stderr, "[vstrx emb probe: missing syms free=%d tok=%d vocab=%d emb=%d dim=%d]\n", free_ctx != nullptr, tok != nullptr, vocab_fn != nullptr, emb_fn != nullptr, dim_fn != nullptr);
+        return out;
+    }
+    const llama_vocab * vocab = vocab_fn(model);
+    int32_t n_tokens = -tok(vocab, text.c_str(), (int32_t) text.size(), nullptr, 0, true, true);
+    if (n_tokens <= 0 || n_tokens > 2048) {
+        if (embug) fprintf(stderr, "[vstrx emb probe: tokenize ntok=%d]\n", int(n_tokens));
+        return out;
+    }
+    std::vector<llama_token> tokens(n_tokens);
+    if (tok(vocab, text.c_str(), (int32_t) text.size(), tokens.data(), n_tokens, true, true) < 0) return out;
+
+    llama_context * ctx = nullptr;
+    if (detect_abi() == shim_abi::v0) {
+        auto cparams_fn = real_context_params_v0();
+        auto init = real_init_v0();
+        if (!cparams_fn || !init) return out;
+        llama_context_params_v0 cparams = cparams_fn();
+        cparams.n_ctx = (uint32_t) std::min<int32_t>(4096, n_tokens + 32);
+        cparams.n_batch = 512;
+        cparams.n_ubatch = 512;
+        cparams.n_seq_max = 1;
+        cparams.n_threads = 4;
+        cparams.n_threads_batch = 4;
+        cparams.embeddings = true;
+        ctx = init(model, cparams);
+    } else {
+        auto cparams_fn = real_context_params();
+        auto init = real_init();
+        if (!cparams_fn || !init) return out;
+        llama_context_params cparams = cparams_fn();
+        cparams.n_ctx = (uint32_t) std::min<int32_t>(4096, n_tokens + 32);
+        cparams.n_batch = 512;
+        cparams.n_ubatch = 512;
+        cparams.n_seq_max = 1;
+        cparams.n_threads = 4;
+        cparams.n_threads_batch = 4;
+        cparams.embeddings = true;
+        ctx = init(model, cparams);
+    }
+    if (!ctx) {
+        if (getenv("VSHIM_DEBUG")) fprintf(stderr, "[vstrx emb probe: ctx null]\n");
+        return out;
+    }
+    int32_t pos = 0;
+    const int32_t chunk = 512;
+    bool ok = false;
+    for (int32_t off = 0; off < n_tokens; off += chunk) {
+        const int32_t n = std::min<int32_t>(chunk, n_tokens - off);
+        std::vector<llama_token> part(tokens.begin() + off, tokens.begin() + off + n);
+        if (!decode_tokens(ctx, part, pos, off + n == n_tokens)) break;
+        pos += n;
+        if (off + n == n_tokens) ok = true;
+    }
+    if (ok) {
+        const float * emb = emb_fn(ctx, n_tokens - 1);
+        const int32_t dim = dim_fn(model);
+        if (getenv("VSHIM_DEBUG")) fprintf(stderr, "[vstrx emb probe: emb=%p dim=%d ntok=%d]\n", (const void *) emb, int(dim), int(n_tokens));
+        if (emb && dim > 0 && dim < 8192) out.assign(emb, emb + dim);
+    } else if (getenv("VSHIM_DEBUG")) {
+        fprintf(stderr, "[vstrx emb probe: decode failed ntok=%d]\n", int(n_tokens));
+    }
+    free_ctx(ctx);
     return out;
 }
 
