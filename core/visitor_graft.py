@@ -208,6 +208,9 @@ def discover_runtime_dirs() -> list[dict[str, Any]]:
             "grafted": is_grafted(lib),
         })
 
+    project_root = Path(__file__).resolve().parents[1]
+    add(project_root / "runtime" / "llama-bin", "bundled-runtime")
+
     lmstudio_roots = (
         Path.home() / ".lmstudio" / "extensions" / "backends",
         Path.home() / ".cache" / "lm-studio" / "extensions" / "backends",
@@ -218,7 +221,6 @@ def discover_runtime_dirs() -> list[dict[str, Any]]:
                 if child.is_dir() and child.name.startswith("llama.cpp"):
                     add(child, "lmstudio-backend")
 
-    project_root = Path(__file__).resolve().parents[1]
     for child in sorted(project_root.glob("llama-*-build/bin")):
         add(child, "project-build")
 
