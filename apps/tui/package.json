@@ -1,0 +1,19 @@
+{
+  "name": "visitor-tui-prototype",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/App.tsx",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "ink": "^8.0.0",
+    "react": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  },
+  "devDependencies": {}
+}

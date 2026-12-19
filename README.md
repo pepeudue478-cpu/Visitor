@@ -50,7 +50,7 @@ The long-term goal is persistent, user-specific neural plasticity in open local 
 
 ## What has been demonstrated
 
-These results come from the current private validation artifact. They are proofs of execution and mutation, not claims of broad capability improvement.
+These results come from the validation artifact recorded in [`validation/vstrx-runtime-proof.json`](validation/vstrx-runtime-proof.json). They are proofs of execution and mutation, not claims of broad capability improvement.
 
 | Validation | Result |
 | --- | --- |
@@ -234,9 +234,38 @@ Visitor currently provides narrow, shape-preserving plasticity. It can alter loc
 
 The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above.
 
+## Linux installation
+
+```bash
+git clone https://github.com/pepeudue478-cpu/Visitor.git
+cd Visitor
+./install.sh
+vh-cli
+```
+
+The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
+
+Required host tools are `python3`, `node`, `npm`, `git`, `curl`, `tar`, `g++`, `make`, `readelf`, and `patch`. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
+
+Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
+
+## Source layout
+
+| Path | Role |
+| --- | --- |
+| [`apps/tui`](apps/tui) | TypeScript/React terminal injector prototype built with Ink. |
+| [`core`](core) | GGUF injector, mutation editor, ledger tools, and runtime-graft installer. |
+| [`runtime`](runtime) | Linux x86_64 `libllama` compatibility shim and build script. |
+| [`patches`](patches) | llama.cpp patch used for the compatible development integration. |
+| [`lab`](lab) | Research-only runtime, evaluation, evolutionary memory, and experiment instrumentation. |
+| [`validation`](validation) | Structured evidence records from the validated artifact. |
+| [`docs`](docs) | Architecture, security model, release audit, and experiment protocol. |
+
+No model weights, generated GGUF artifacts, compiled runtime binaries, hidden benchmark fixtures, local databases, logs, or experiment state are distributed in this repository.
+
 ## Product direction
 
-The end-user application is being redesigned as a focused desktop injector, not a chat client.
+The end-user application is being built as a focused terminal injector, not a chat client and not a desktop control panel.
 
 Its responsibilities are deliberately small:
 
@@ -244,7 +273,9 @@ Its responsibilities are deliberately small:
 2. inspect model architecture, size, quantization, and compatibility;
 3. implant Visitor into the selected artifact;
 4. install or restore the runtime compatibility graft;
-5. show embedded payload and ledger status.
+5. show live transformation telemetry, embedded payload state, and ledger status.
+
+The TUI uses arrow keys and Enter. It can open a native file picker when one is available, scan common model locations, copy the selected artifact instead of mutating the original, derive the output name as `<model-name> (VSTRX).gguf`, and invoke the injector and graft installer. Its execution screen reports real copy bytes, source/output SHA-256 values, tensor counts, Visitor record counts, and validation state.
 
 It is not meant to replace LM Studio, `llama-cli`, OpenCode, or any other client. Once Visitor is embedded, inference remains the job of the user's preferred runtime.
 
@@ -263,7 +294,7 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Dynamic runtime graft for stock llama.cpp executables
 - [x] Cross-ABI validation between release and current development builds
 - [x] LM Studio-style unversioned backend fixture validation
-- [ ] Public desktop injector application
+- [x] Terminal injector application wired end-to-end
 - [ ] Real LM Studio application validation
 - [ ] Broader model architecture validation beyond Gemma
 - [ ] Stronger semantic regression suites
@@ -273,7 +304,7 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 
 ## Repository status
 
-This repository is being prepared for public release. The documentation, visual identity, protocol, and validation narrative are being finalized before the implementation drop.
+This repository now contains the public implementation source for the injector core, runtime graft, llama.cpp integration patch, terminal UI prototype, validation evidence, and research instrumentation. Generated artifacts and private validation state remain excluded by design.
 
 No model weights are distributed here. Users supply their own local GGUF artifacts.
 

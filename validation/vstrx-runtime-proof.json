@@ -1,0 +1,112 @@
+{
+  "format": "vstrx.runtime-proof.v1",
+  "model": "models/gemma-visitor.gguf",
+  "model_sha256": "b3b0667169d14622745293643b3042afe8fb45b541cb32fd14eccd395c33048e",
+  "embedded_records": [
+    "vstrx",
+    "vstrxrt-x64",
+    "vstrx-mutation",
+    "vstrx-mutation",
+    "vstrx-mutation",
+    "vstrx-mutation"
+  ],
+  "graft_payload_sha256": "79d39cb18da16f47b73e1f675a4879d93a693479b11a759a25511fe6b12135f7",
+  "executables": {
+    "current_llama_cli_sha256": "dd83b589932917587da61492fdaa0a90bf664c992aa4adb8bf63063d7d233b30",
+    "current_original_libllama_sha256": "d5a5f5b2141f9cd7341561b53496ca43b1eb74a44fffa3f907ce6486cafb23f6",
+    "b8861_llama_cli_sha256": "2fb9b525da5f73347894521a7b10f4461bb267865b3bbeee535c5ca5e0365a3b",
+    "b8861_original_libllama_sha256": "c54bbc2dc238d4873df64b572c07331b5e13f8f81d3cfabbe4dd6fca5a32f0f9"
+  },
+  "evidence": {
+    "release_b8861_cli": {
+      "status": "mutated without LD_PRELOAD, plugin, daemon, or patched executable",
+      "loader": "libllama.so.0",
+      "mutation_id": "vstrx-24aa98c66e56a4e3",
+      "domain": "chemistry",
+      "terms": [
+        "chemistry"
+      ],
+      "rows": [
+        20133,
+        26581
+      ],
+      "stderr": "[vstrx shim: vstrx mutated 2 rows (vstrx-24aa98c66e56a4e3)]"
+    },
+    "current_stock_cli": {
+      "status": "mutated without LD_PRELOAD, plugin, daemon, or patched executable",
+      "loader": "libllama.so.1",
+      "mutation_id": "vstrx-092b2b1595295b7a",
+      "domain": "biology",
+      "terms": [
+        "biology"
+      ],
+      "rows": [
+        27052,
+        33302
+      ],
+      "stderr": "[vstrx shim: vstrx mutated 2 rows (vstrx-092b2b1595295b7a)]"
+    },
+    "generic_negative_control": {
+      "prompt": "Hello. Reply in one short sentence.",
+      "planner_output": "{\"mutate\":false}",
+      "ledger_count_before": 5,
+      "ledger_count_after": 5,
+      "passed": true
+    },
+    "runtime_restore": {
+      "status": "validated on a copied runtime before the final artifact; restored libllama bytes matched the original backup exactly",
+      "sha256": "d5a5f5b2141f9cd7341561b53496ca43b1eb74a44fffa3f907ce6486cafb23f6"
+    },
+    "abi_bridge": {
+      "b8861_context_params_bytes": 136,
+      "current_context_params_bytes": 176,
+      "b8861_model_params_bytes": 72,
+      "current_model_params_bytes": 80,
+      "status": "the graft detects the runtime ABI and marshals by-value llama structs with the matching layout"
+    },
+    "release_b8861_server": {
+      "status": "OpenAI-compatible stock llama-server mutated after a /v1/chat/completions request without LD_PRELOAD, plugin, daemon, or patched executable",
+      "loader": "libllama.so.0",
+      "mutation_id": "vstrx-93f4e07360d10fc8",
+      "domain": "geology",
+      "terms": [
+        "geology"
+      ],
+      "rows": [
+        73973,
+        83477
+      ],
+      "response_content": "I have adjusted my parameters to prioritize geological data and terminology.",
+      "stderr": "[vstrx shim: vstrx mutated 2 rows (vstrx-93f4e07360d10fc8)]"
+    },
+    "dependency_minimization": {
+      "status": "the final shim has no direct DT_NEEDED dependency on libggml or libggml-base; ggml/gguf symbols resolve through the already loaded runtime, so LM Studio-style renamed ggml libraries such as libggml_llamacpp.so do not need ELF string patching",
+      "direct_dependencies": [
+        "libllamz.so.<abi>",
+        "libm.so.6",
+        "libc.so.6"
+      ]
+    },
+    "lmstudio_faithful_unversioned_backend": {
+      "status": "mutated through a faithful LM Studio-style backend fixture using unversioned libllama.so as the loader name; no plugin, daemon, LD_PRELOAD, or patched model-facing client logic",
+      "loader": "libllama.so",
+      "mutation_id": "vstrx-9b4105d0273a6cdb",
+      "domain": "literature",
+      "terms": [
+        "literature"
+      ],
+      "rows": [
+        11089,
+        34795
+      ],
+      "stderr": "[vstrx shim: vstrx mutated 2 rows (vstrx-9b4105d0273a6cdb)]",
+      "fixture": "vendor-tests/lmstudio-faithful"
+    }
+  },
+  "limitations": [
+    "requires a dynamically linked llama.cpp runtime whose libllama can be grafted",
+    "static llama.cpp binaries cannot be reached by this method",
+    "LM Studio itself is not installed on this VM; the validated fixture reproduces its documented unversioned libllama backend layout, while stock b8861 cli/server were tested directly",
+    "only the public C ABI is interposed; incompatible future ABI layouts require a new ABI adapter"
+  ]
+}

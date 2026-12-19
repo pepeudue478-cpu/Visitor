@@ -1,0 +1,36 @@
+# Security model
+
+Visitor modifies files. Treat it like a weight editor and runtime installer, not like a normal model viewer.
+
+## Bounded writes
+
+The intended write set is:
+
+- the selected `.gguf` artifact;
+- mutation and rollback records appended to that artifact;
+- the explicitly selected llama.cpp runtime directory when installing the compatibility graft;
+- the original `libllama` backup used for restoration.
+
+Visitor must not scan for secrets, modify arbitrary user files, install autostart entries, or keep a hidden daemon running.
+
+## Runtime graft disclosure
+
+Installing the graft changes the runtime library search result. The original library is copied and preserved under a `libllamz` name. Restore copies that backup back byte-exactly and removes the graft artifacts.
+
+This design is visible and reversible, but it is still a runtime modification. Install it only into a runtime you control, and prefer a copied or dedicated llama.cpp backend while testing.
+
+## Network behavior
+
+The product injector does not require a remote model API or telemetry endpoint. Research/lab code can start local loopback services for evaluation. Those services are for local testing only and should not be exposed to a network interface.
+
+## Model safety
+
+- Keep the original model outside the mutation path.
+- Never mutate the only copy of an artifact.
+- Treat a successful write as a mutation, not as proof of a beneficial adaptation.
+- Run target, holdout, and regression checks before keeping a candidate.
+- Do not run the graft in a production inference service until concurrency, rollback, and ABI behavior have been validated for that runtime.
+
+## Publication boundary
+
+Do not commit model weights, hidden benchmark content, local lab state, generated runtime binaries, machine-specific absolute paths, credentials, or user prompts containing private data.
