@@ -93,10 +93,10 @@ const injectionSteps = [
   'Freeze output checksum',
 ]
 
-function inferModel(filePath: string, size = 'unknown', detectedArch: string | null = null): Model {
+function inferModel(filePath: string, size = 'unknown', detectedArch: string | null = null, detectedQuant: string | null = null): Model {
   const name = path.basename(filePath)
   const lower = name.toLowerCase()
-  const quant = /q[0-9a-z_]+/i.exec(name)?.[0]?.toUpperCase() ?? 'unknown'
+  const quant = detectedQuant ?? /q[0-9a-z_]+/i.exec(name)?.[0]?.toUpperCase() ?? 'unknown'
   const filenameArch = lower.includes('gemma')
     ? 'gemma'
     : lower.includes('llama')
@@ -115,7 +115,7 @@ function inferModel(filePath: string, size = 'unknown', detectedArch: string | n
     size,
     arch,
     quant,
-    compatibility: normalizedArch.startsWith('gemma') || normalizedArch === 'llama' || normalizedArch === 'qwen2' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
+    compatibility: normalizedArch === 'gemma3' || normalizedArch === 'llama' || normalizedArch === 'qwen2' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
     visitorArtifact: lower.includes('(vstrx)'),
   }
 }
@@ -126,7 +126,16 @@ function formatSize(bytes: number) {
   return `${Math.max(1, Math.round(bytes / 1000))} KB`
 }
 
-async function readGgufArchitecture(filePath: string) {
+function ggufFileTypeName(value: number | null) {
+  const names: Record<number, string> = {
+    0: 'F32', 1: 'F16', 2: 'Q4_0', 3: 'Q4_1', 6: 'Q5_0', 7: 'Q5_1', 8: 'Q8_0',
+    10: 'Q2_K', 11: 'Q3_K_S', 12: 'Q3_K_M', 13: 'Q3_K_L', 14: 'Q4_K_S', 15: 'Q4_K_M',
+    16: 'Q5_K_S', 17: 'Q5_K_M', 18: 'Q6_K',
+  }
+  return value === null ? null : names[value] ?? `type ${value}`
+}
+
+async function readGgufMetadata(filePath: string) {
   let handle
   try {
     handle = await open(filePath, 'r')
@@ -145,6 +154,8 @@ async function readGgufArchitecture(filePath: string) {
       offset += length
       return value
     }
+    let architecture: string | null = null
+    let fileType: number | null = null
     for (let index = 0; index < Math.min(metadataCount, 512); ++index) {
       const key = readString()
       if (key === null || offset + 4 > bytesRead) return null
@@ -153,7 +164,10 @@ async function readGgufArchitecture(filePath: string) {
       if (valueType === 8) {
         const value = readString()
         if (value === null) return null
-        if (key === 'general.architecture') return value
+        if (key === 'general.architecture') {
+          architecture = value
+          if (fileType !== null) return {architecture, quant: ggufFileTypeName(fileType)}
+        }
         continue
       }
       if (valueType === 9) {
@@ -174,9 +188,16 @@ async function readGgufArchitecture(filePath: string) {
       }
       const size = fixedSizes[valueType]
       if (!size || offset + size > bytesRead) return null
+      if (key === 'general.file_type') {
+        if (size === 1) fileType = buffer.readUInt8(offset)
+        else if (size === 2) fileType = buffer.readUInt16LE(offset)
+        else if (size === 4) fileType = buffer.readUInt32LE(offset)
+        else fileType = Number(buffer.readBigUInt64LE(offset))
+        if (architecture !== null) return {architecture, quant: ggufFileTypeName(fileType)}
+      }
       offset += size
     }
-    return null
+    return architecture === null ? null : {architecture, quant: ggufFileTypeName(fileType)}
   } catch {
     return null
   } finally {
@@ -370,8 +391,8 @@ async function scanSystem() {
   const models = await Promise.all(
     files.map(async (file) => {
       try {
-        const [info, architecture] = await Promise.all([stat(file), readGgufArchitecture(file)])
-        return inferModel(file, formatSize(info.size), architecture)
+        const [info, metadata] = await Promise.all([stat(file), readGgufMetadata(file)])
+        return inferModel(file, formatSize(info.size), metadata?.architecture ?? null, metadata?.quant ?? null)
       } catch {
         return inferModel(file)
       }
@@ -639,8 +660,8 @@ function App() {
       return
     }
 
-    if (key.escape && screen !== 'menu' && screen !== 'injecting') {
-      if (screen === 'details') setScreen('menu')
+    if (key.escape && screen !== 'menu' && screen !== 'injecting' && screen !== 'grafting') {
+      if (screen === 'details' || screen === 'models' || screen === 'scanning' || screen === 'picker') setScreen('menu')
       else setScreen(selected ? 'details' : 'menu')
       return
     }
