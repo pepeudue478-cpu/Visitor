@@ -3518,7 +3518,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
-            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.06);
+            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.04);
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
                 try { memory_fraction = std::stod(env_fraction); } catch (...) {}
             }
