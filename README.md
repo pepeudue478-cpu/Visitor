@@ -268,7 +268,7 @@ Visitor modifies model artifacts and runtime libraries. Those operations need ex
 - Treat the base model as disposable.
 - Claim that a successful write is the same thing as a beneficial adaptation.
 
-The runtime graft is a real filesystem modification. It is not disguised as anything else. It remains installed until restored through the installer, and restoration is designed to be byte-exact.
+The runtime graft is a real filesystem modification. It is not disguised as anything else. It remains installed until restored through the installer, and restoration is designed to be byte-exact. The embedded runtime payload is native executable code; do not install a graft from a third-party Visitor artifact unless you trust its origin and can audit that payload. Signed payload provenance remains on the roadmap.
 
 A Visitor artifact is also the memory. Its embedded ledger can contain interest terms, adaptation domains, timestamps, mutation IDs, and weight backups. Sharing an adapted GGUF shares that history; keep the original clean checkpoint separately.
 
