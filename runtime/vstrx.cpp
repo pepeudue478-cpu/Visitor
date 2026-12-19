@@ -1916,6 +1916,67 @@ void append_interest_state(vstrx_runtime & runtime) {
     append_record(runtime.model_path, "vstrx-interest", std::vector<uint8_t>(dumped.begin(), dumped.end()));
 }
 
+struct memory_fact {
+    bool present = false;
+    bool explicit_memory = false;
+    std::string fact;
+    std::vector<std::string> terms;
+};
+
+memory_fact extract_memory_fact(const std::string & user_text) {
+    memory_fact out;
+    const std::string lower = lower_ascii(user_text);
+    static const char * markers[] = {
+        "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
+        "i like", "i love", "i prefer", "i use", "i work with", "i work on", "i am", "i'm", "im ",
+        "my name is", "me llamo", "mi nombre es", "my editor is", "my favorite", "my favourite", "my project is",
+        "me gusta", "me encanta", "prefiero", "uso", "soy ", "trabajo con", "trabajo en", "mi editor es", "mi favorit",
+    };
+    static const char * explicit_markers[] = {
+        "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
+    };
+    size_t best = std::string::npos;
+    size_t best_len = 0;
+    bool is_explicit = false;
+    for (const char * marker : markers) {
+        const size_t pos = lower.find(marker);
+        if (pos == std::string::npos) continue;
+        if (best == std::string::npos || pos < best) {
+            best = pos;
+            best_len = strlen(marker);
+            is_explicit = false;
+            for (const char * xm : explicit_markers) {
+                if (strcmp(marker, xm) == 0) { is_explicit = true; break; }
+            }
+        }
+    }
+    if (best == std::string::npos) return out;
+    std::string fact = user_text.substr(best + best_len);
+    const size_t punct = fact.find_first_of("\n");
+    if (punct != std::string::npos) fact.resize(punct);
+    fact = fact.size() > 220 ? fact.substr(0, 220) : fact;
+    auto terms = interest_terms(fact, 4);
+    if (terms.empty()) return out;
+    out.present = true;
+    out.explicit_memory = is_explicit;
+    out.fact = fact;
+    out.terms = terms;
+    return out;
+}
+
+json memory_adaptation_plan(const memory_fact & fact) {
+    json plan = json::object();
+    plan["mutate"] = true;
+    plan["domain"] = "memory-" + fact.terms.front();
+    plan["terms"] = json::array();
+    for (const std::string & term : fact.terms) plan["terms"].push_back(term);
+    plan["alpha"] = fact.explicit_memory ? 0.015 : 0.008;
+    std::string rationale = "user memory write: " + fact.fact;
+    if (rationale.size() > 170) rationale.resize(170);
+    plan["rationale"] = rationale;
+    return plan;
+}
+
 void update_interests(vstrx_runtime & runtime, const std::string & user_text) {
     ++runtime.plastic_turn;
     const auto terms = interest_terms(user_text);
@@ -2267,6 +2328,13 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
     vstrx_result out;
     out.active = true;
     try {
+        const bool timing = getenv("VSHIM_DEBUG") != nullptr;
+        const auto t0 = std::chrono::steady_clock::now();
+        auto lap = [&]() {
+            const auto now = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(now - t0).count();
+            return ms;
+        };
         const auto ops = program.value("ops", json::array());
         if (!ops.is_array() || ops.empty()) {
             out.message = "vstrx program has no ops";
@@ -2276,6 +2344,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         model_file_lock write_lock(model_path);
         refresh_shared_state(*this);
         update_interests(*this, user_text);
+        if (timing) fprintf(stderr, "[vstrx timing interests %.0fms]\n", lap());
         const json mutation_cfg = op.value("mutation", json::object());
         const json structure_cfg = op.value("structure", json::object());
         if (structural_reload_required) {
@@ -2440,14 +2509,25 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         planner_body["stream"] = false;
         json plan;
         std::string content;
+        const memory_fact fact = extract_memory_fact(user_text);
         if (explicit_adaptation) {
             plan = explicit_adaptation_plan(user_text);
             content = "explicit adaptation gate";
+        } else if (fact.present) {
+            const uint64_t max_domain = uint64_t(json_number(mutation_cfg, "max_domain_adaptations", 3));
+            if (adaptations["memory-" + fact.terms.front()] < max_domain) {
+                plan = memory_adaptation_plan(fact);
+                content = "neural memory write";
+            } else {
+                plan = json();
+                content = "memory already consolidated";
+            }
         } else {
             plan = implicit_adaptation_plan(*this, mutation_cfg);
             if (!plan.is_null()) {
                 content = "implicit interest plasticity";
             } else if (json_bool(op, "planner_enabled", false)) {
+                if (timing) fprintf(stderr, "[vstrx timing pre-planner %.0fms]\n", lap());
                 const json response = probe_model(planner_body);
                 content = response.at("choices").at(0).at("message").at("content").get<std::string>();
                 plan = extract_inner_json(content);
@@ -2489,6 +2569,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             out.message = "vstrx no token rows";
             return out;
         }
+        if (timing) fprintf(stderr, "[vstrx timing pre-mutation %.0fms]\n", lap());
         if (!stop_model()) throw std::runtime_error("could not suspend model for plasticity window");
         const double effective_alpha = subword_grounding ? std::max(alpha_min, alpha * 0.5) : alpha;
         const auto tensor = find_tensor(model_path, tensor_name);
@@ -2500,6 +2581,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             ffn_mutation = adapt_ffn_neurons(model_path, tensor, tokenizer_tokens, terms, json_string(plan, "domain"), effective_alpha,
                 int64_t(json_number(ffn_cfg, "layer", 0)), subword_grounding ? rows : std::vector<int64_t>{}, plastic_turn);
         }
+        if (timing) fprintf(stderr, "[vstrx timing post-mutation %.0fms]\n", lap());
         if (!restart_model()) throw std::runtime_error("could not reload model after mutation");
         turns_since_mutation = 0;
         last_mutation_turn = plastic_turn;
