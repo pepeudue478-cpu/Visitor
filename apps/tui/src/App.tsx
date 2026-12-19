@@ -17,6 +17,9 @@ type Screen =
   | 'models'
   | 'details'
   | 'injecting'
+  | 'runtime-scanning'
+  | 'runtimes'
+  | 'grafting'
   | 'done'
   | 'error'
 
@@ -27,6 +30,14 @@ type Model = {
   arch: string
   quant: string
   compatibility: 'compatible' | 'needs validation' | 'unsupported'
+}
+
+type RuntimeTarget = {
+  bin_dir: string
+  library: string
+  loader: string
+  source: string
+  grafted: boolean
 }
 
 type Telemetry = {
@@ -189,6 +200,37 @@ async function runGraft(args: string[]) {
 
 function defaultRuntimeBinDir() {
   return path.join(visitorHome(), 'runtime', 'llama-bin')
+}
+
+async function discoverRuntimeTargets(): Promise<RuntimeTarget[]> {
+  const targets: RuntimeTarget[] = []
+  const bundled = defaultRuntimeBinDir()
+  if (existsSync(bundled)) {
+    let grafted = false
+    try {
+      const {stdout} = await runGraft(['status', '--bin-dir', bundled])
+      grafted = Boolean((JSON.parse(stdout) as {grafted?: boolean}).grafted)
+    } catch {}
+    targets.push({
+      bin_dir: bundled,
+      library: path.join(bundled, 'libllama.so.1'),
+      loader: 'libllama.so.1',
+      source: 'visitor-bundled',
+      grafted,
+    })
+  }
+  try {
+    const {stdout} = await runGraft(['discover'])
+    const parsed = JSON.parse(stdout) as {runtimes?: RuntimeTarget[]}
+    for (const runtime of parsed.runtimes ?? []) {
+      if (!targets.some((target) => path.resolve(target.bin_dir) === path.resolve(runtime.bin_dir))) {
+        targets.push(runtime)
+      }
+    }
+  } catch {
+    // Discovery is best-effort; the bundled runtime remains available.
+  }
+  return targets
 }
 
 async function pickFile() {
@@ -384,11 +426,16 @@ function App() {
   const [menuIndex, setMenuIndex] = useState(0)
   const [modelIndex, setModelIndex] = useState(0)
   const [detailIndex, setDetailIndex] = useState(0)
+  const [runtimeIndex, setRuntimeIndex] = useState(0)
   const menuIndexRef = useRef(0)
   const modelIndexRef = useRef(0)
   const detailIndexRef = useRef(0)
+  const runtimeIndexRef = useRef(0)
   const injectionStartedRef = useRef(false)
+  const graftBusyRef = useRef(false)
+  const [graftAction, setGraftAction] = useState<'install' | 'restore'>('install')
   const [models, setModels] = useState<Model[]>([])
+  const [runtimes, setRuntimes] = useState<RuntimeTarget[]>([])
   const [selected, setSelected] = useState<Model | null>(null)
   const [manualPath, setManualPath] = useState('')
   const [notice, setNotice] = useState('')
@@ -423,6 +470,37 @@ function App() {
   useEffect(() => {
     if (screen !== 'details') injectionStartedRef.current = false
   }, [screen])
+
+  async function beginGraftDiscovery(action: 'install' | 'restore') {
+    setGraftAction(action)
+    setNotice('')
+    setScreen('runtime-scanning')
+    const found = await discoverRuntimeTargets()
+    setRuntimes(found)
+    setRuntimeIndex(0)
+    runtimeIndexRef.current = 0
+    setScreen('runtimes')
+  }
+
+  async function performGraft(runtime: RuntimeTarget) {
+    if (graftBusyRef.current) return
+    graftBusyRef.current = true
+    setScreen('grafting')
+    try {
+      if (graftAction === 'install') {
+        await runGraft(['install', outputPath, '--bin-dir', runtime.bin_dir, '--force'])
+        setNotice(`Runtime graft installed in ${runtime.bin_dir}`)
+      } else {
+        await runGraft(['restore', '--bin-dir', runtime.bin_dir])
+        setNotice(`Runtime graft restored in ${runtime.bin_dir}`)
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      graftBusyRef.current = false
+      setScreen('details')
+    }
+  }
 
   useInput(async (input, key) => {
     if (key.ctrl && input === 'c') {
@@ -524,6 +602,23 @@ function App() {
       return
     }
 
+    if (screen === 'runtimes') {
+      if (key.upArrow && runtimes.length) {
+        const next = (runtimeIndexRef.current + runtimes.length - 1) % runtimes.length
+        runtimeIndexRef.current = next
+        setRuntimeIndex(next)
+      }
+      if (key.downArrow && runtimes.length) {
+        const next = (runtimeIndexRef.current + 1) % runtimes.length
+        runtimeIndexRef.current = next
+        setRuntimeIndex(next)
+      }
+      if (key.return && runtimes[runtimeIndexRef.current]) {
+        await performGraft(runtimes[runtimeIndexRef.current])
+      }
+      return
+    }
+
     if (screen === 'details') {
       if (key.upArrow) {
         const next = (detailIndexRef.current + detailItems.length - 1) % detailItems.length
@@ -539,30 +634,14 @@ function App() {
         const item = detailItems[detailIndexRef.current].id
         if (item === 'execute' && selected?.compatibility !== 'unsupported') setScreen('injecting')
         if (item === 'install-graft') {
-          const runtimeBin = defaultRuntimeBinDir()
           if (!existsSync(outputPath)) {
             setNotice('Execute Visitor first so the graft payload exists inside the output artifact.')
-          } else if (!existsSync(runtimeBin)) {
-            setNotice(`Runtime directory not found: ${runtimeBin}`)
           } else {
-            setNotice('Installing runtime graft…')
-            try {
-              await runGraft(['install', outputPath, '--bin-dir', runtimeBin, '--force'])
-              setNotice(`Runtime graft installed in ${runtimeBin}`)
-            } catch (error) {
-              setNotice(error instanceof Error ? error.message : String(error))
-            }
+            await beginGraftDiscovery('install')
           }
         }
         if (item === 'restore-graft') {
-          const runtimeBin = defaultRuntimeBinDir()
-          setNotice('Restoring runtime graft…')
-          try {
-            await runGraft(['restore', '--bin-dir', runtimeBin])
-            setNotice(`Runtime graft restored in ${runtimeBin}`)
-          } catch (error) {
-            setNotice(error instanceof Error ? error.message : String(error))
-          }
+          await beginGraftDiscovery('restore')
         }
         if (item === 'change') setScreen('menu')
         if (item === 'back') setScreen('menu')
@@ -622,6 +701,33 @@ function App() {
           <Newline />
           {models.length === 0 && <Text color="yellow">No GGUF artifacts over 50 MB were found in the scanned locations.</Text>}
           {models.map((model, index) => <ModelLine key={model.path} model={model} active={index === modelIndex} />)}
+        </Box>
+      )}
+
+      {screen === 'runtime-scanning' && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">Scanning llama.cpp runtimes</Text>
+          <Text dimColor>Checking the bundled runtime, LM Studio backends, project builds, PATH, and system locations…</Text>
+        </Box>
+      )}
+
+      {screen === 'runtimes' && (
+        <Box flexDirection="column">
+          <Text bold>{graftAction === 'install' ? 'Install runtime graft' : 'Restore runtime graft'} <Text dimColor>{runtimes.length} runtimes found</Text></Text>
+          <Newline />
+          {runtimes.length === 0 && <Text color="yellow">No dynamic llama.cpp runtime was found.</Text>}
+          {runtimes.map((runtime, index) => (
+            <Text key={runtime.bin_dir} color={index === runtimeIndex ? 'cyan' : undefined} bold={index === runtimeIndex}>
+              {index === runtimeIndex ? '› ' : '  '}{runtime.bin_dir} <Text dimColor>{runtime.source} · {runtime.loader}{runtime.grafted ? ' · grafted' : ''}</Text>
+            </Text>
+          ))}
+        </Box>
+      )}
+
+      {screen === 'grafting' && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">{graftAction === 'install' ? 'Installing runtime graft' : 'Restoring runtime graft'}</Text>
+          <Text dimColor>Extracting the model-carried payload, patching the selected dynamic library, and validating the runtime…</Text>
         </Box>
       )}
 

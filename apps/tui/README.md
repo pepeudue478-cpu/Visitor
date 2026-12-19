@@ -27,6 +27,7 @@ The current prototype can:
 - derive the output name as `<model-name> (VSTRX).gguf`;
 - stream real copy progress, byte counts, source/output SHA-256 values, tensor counts, and Visitor record counts;
 - invoke `core/visitor.py` to append the embedded controller and runtime payload;
-- install or restore the runtime graft in the bundled dynamic llama.cpp runtime.
+- discover the bundled runtime, LM Studio-style backends, project builds, PATH runtimes, and system runtimes;
+- install or restore the runtime graft in the selected dynamic llama.cpp runtime.
 
 This is a terminal injector, not a chat client.

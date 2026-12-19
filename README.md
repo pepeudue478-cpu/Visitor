@@ -291,8 +291,9 @@ Its responsibilities are deliberately small:
 1. scan the system for `.gguf` models or let the user choose one manually;
 2. inspect model architecture, size, quantization, and compatibility;
 3. implant Visitor into the selected artifact;
-4. install or restore the runtime compatibility graft;
-5. show live transformation telemetry, embedded payload state, and ledger status.
+4. discover the bundled runtime, LM Studio-style backends, project builds, PATH runtimes, and system runtimes;
+5. install or restore the runtime compatibility graft in the selected target;
+6. show live transformation telemetry, embedded payload state, and ledger status.
 
 The TUI uses arrow keys and Enter. It can open a native file picker when one is available, scan common model locations, copy the selected artifact instead of mutating the original, derive the output name as `<model-name> (VSTRX).gguf`, and invoke the injector and graft installer. Its execution screen reports real copy bytes, source/output SHA-256 values, tensor counts, Visitor record counts, and validation state.
 
