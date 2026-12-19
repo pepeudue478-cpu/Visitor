@@ -41,8 +41,11 @@ the absence of duplicate slots.
 ## Benchmark evidence
 
 Personalization QA suite (8 hidden questions, logprob scoring, before/after):
-- control (virgin model): 12.5%
-- after 31-turn conversation: PENDING-ENDGAME3
+- control (virgin model): 12.5% (1/8)
+- after the 31-turn conversation (production config, 9 coexisting facts): 50.0% (4/8)
+- an earlier single-digit-fact artifact of the same line scored 62.5% (5/8);
+  per-fact strength dilutes as count grows, which is the count-pressure tradeoff
+  discussed below.
 
 ## Fluency — the repetition problem, its fix, and the scaling frontier
 
