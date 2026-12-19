@@ -104,7 +104,7 @@ Embedded runtime payload SHA-256:
 <details>
 <summary><strong>Important evidence boundary</strong></summary>
 
-The real LM Studio application has not been tested yet because it was not installed in the validation environment and direct downloads were blocked. What was tested is a faithful dynamic-backend fixture reproducing the relevant LM Studio-style layout: an unversioned `libllama.so` loader plus renamed or versioned ggml dependencies. That distinction matters and will remain explicit in the project documentation.
+The real LM Studio application was validated locally through its actual dynamically linked llama.cpp backend. The validation used LM Studio 0.4.31, backend `llama.cpp-linux-x86_64-avx2-2.89.0`, the `lms` CLI, and an OpenAI-compatible request against the running server. LM Studio was not modified as an application; Visitor installed its documented runtime graft into the backend library and restored the original library after validation.
 
 </details>
 

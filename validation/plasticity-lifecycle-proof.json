@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T06:44:59.781109+00:00",
+  "recorded_at_utc": "2026-12-19T07:01:35.449353+00:00",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": "gemma-3-1b-it-Q4_K_M.gguf",
   "results": [
@@ -74,6 +74,18 @@
     {
       "capability": "terminal UI external runtime lifecycle",
       "evidence": "The TypeScript terminal interface discovered both the bundled llama.cpp runtime and an LM Studio-style backend directory, installed the runtime graft into the external backend, and restored that backend cleanly; status transitioned from grafted with backup and real SONAME library to ungrafted with both support files removed."
+    },
+    {
+      "capability": "response completion without end-of-generation token",
+      "evidence": "The runtime detects llama.cpp server slot release through llama_set_sampler after sampling activity, so a length-capped response still enters the plasticity window. In llama-cli this produced no write for Hello and mutation vstrx-f84f653328d92ba7 for an explicit Spanish chemistry request."
+    },
+    {
+      "capability": "real LM Studio backend execution",
+      "evidence": "LM Studio 0.4.31 was installed and run once, its real llama.cpp-linux-x86_64-avx2-2.89.0 backend was grafted, and lms loaded the Visitor artifact as vstrx-test. A length-capped Spanish geology request produced mutation vstrx-7cc287f9e407572b plus feed-forward steering vstrx-f47c750fe81b6752 after server slot release; the mutation terms were geología/geologia/geology/geological."
+    },
+    {
+      "capability": "real LM Studio negative control and restoration",
+      "evidence": "A length-capped Hello request through the same LM Studio server left the artifact hash unchanged at prefix 35b53bb6815a6a6e7a and visitor_records at 12. The backend was then restored byte-cleanly: grafted=false, backup=false, real_soname_library=false."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
