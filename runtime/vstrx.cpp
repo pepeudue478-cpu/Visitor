@@ -2655,7 +2655,7 @@ memory_fact extract_memory_fact(const std::string & user_text) {
     const std::string lower = lower_ascii(user_text);
     static const char * markers[] = {
         "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
-        "i like", "i love", "i prefer", "i use", "i work with", "i work on", "i am", "i'm", "im ",
+        "i like", "i love", "i prefer", "i use", "i work with", "i work on",
         "my name is", "me llamo", "mi nombre es", "my editor is", "my favorite", "my favourite", "my project is",
         "my best friend", "my dog", "my cat", "my pet", "is named", "se llama", "i work as", "my job is",
         "my lucky", "i have a dog", "i have a cat", "trabajo como", "mi perro", "mi gato", "mi mejor amig",
