@@ -228,6 +228,10 @@
   {
    "capability": "automatic structural growth on final payload",
    "evidence": "A fresh SmolLM2 artifact on the final build received repeated marine-biology interest with no explicit commands. Implicit synaptic mutations began at turn 2; at turn 5 (the configured implicit threshold) Visitor automatically rewrote the checkpoint structure, adding a vstrx-structure record and growing the artifact from 101757739 to 110341240 bytes; post-growth turns resumed plasticity normally. Ungrafted stock llama-cli loaded and generated from the reshaped artifact (rc=0)."
+  },
+  {
+   "capability": "automatic structural pruning on final payload",
+   "evidence": "After automatic growth (101757739 -> 110329089 bytes), eight consecutive neutral turns without the triggering interest caused Visitor to physically remove the grown neurons: artifact size dropped back to 101758102 bytes at neutral turn 8 and stayed stable through turn 10. Ungrafted stock llama-cli loaded and generated from the pruned artifact. The complete automatic lifecycle - implicit interest, synaptic adaptation, structural growth, inactivity-driven structural pruning - is validated on the final release build."
   }
  ],
  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
