@@ -209,6 +209,12 @@ system, selectively per fact when the fact is identifiable.
 - forced completions recall exactly ("The user's favorite drink is" -> "coffee")
 - neutral contexts byte-clean (Paris, jokes, facts)
 - personalization benchmark: 12.5% control -> 62.5% adapted
+- scaling frontier: up to ~5 coexisting facts, generation stays fluent with
+  memory surfacing (rep 0.03-0.18 in open scenarios). At 8-9 rapidly accumulated
+  facts, topical scenarios can degenerate into repetition of the strongest memory
+  under maximal pressure; neutrals remain byte-perfect. Writes scale by
+  1/sqrt(count+1) as production default; bounded-pressure scaling is the active
+  research frontier.
 - direct questions show the bent-frame pattern: the disclaimer frame bends and
   the content surfaces mid-response. The first response token is locked to the
   assistant prior ("I" at logprob ~0 vs alternatives below -30), which is a
