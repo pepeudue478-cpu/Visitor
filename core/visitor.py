@@ -138,6 +138,7 @@ def vstrx_program() -> bytes:
         "ops": [{
             "op": "post_turn_plasticity",
             "cooldown_turns": 2,
+            "reversal_enabled": True,
             "planner_system": (
                 "You are the embedded Visitor plasticity controller. Analyze only the latest user message. "
                 "Return exactly one JSON object and no prose: "

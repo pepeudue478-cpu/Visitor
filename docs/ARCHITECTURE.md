@@ -42,13 +42,14 @@ After a response completes, the embedded controller can:
 2. update fixed-capacity interest memory and the persistent inactivity clock;
 3. refresh active mutation state from the embedded ledger under the cross-process model lock;
 4. prune inactive adaptations newest-first before attempting new plasticity, skipping an older adaptation while a newer active mutation overlaps any of its rows;
-5. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
-6. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
-7. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
-8. grow or physically prune feed-forward neurons when structural thresholds are reached, retaining growth while its triggering interest terms remain in use;
-9. initialize grown neurons with centroid-decorrelated token-embedding gate directions, a centroid common-mode up-projection carrier, and conservative output synapses oriented by token embeddings, then strengthen those output synapses in bounded steps when the triggering interests are used again;
-10. dampen grown-neuron output synapses automatically when cyclic low-entropy generation is detected;
-11. append verification records or roll back.
+5. reverse the latest grouped mutation operation byte-exactly when the user explicitly asks to undo, revert, or roll back that adaptation;
+6. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
+7. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
+8. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
+9. grow or physically prune feed-forward neurons when structural thresholds are reached, retaining growth while its triggering interest terms remain in use;
+10. initialize grown neurons with centroid-decorrelated token-embedding gate directions, a centroid common-mode up-projection carrier, and conservative output synapses oriented by token embeddings, then strengthen those output synapses in bounded steps when the triggering interests are used again;
+11. dampen grown-neuron output synapses automatically when cyclic low-entropy generation is detected;
+12. append verification records or roll back.
 
 The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, semantic initialization of grown neurons, bounded use-dependent consolidation, cyclic-generation repair, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
 
