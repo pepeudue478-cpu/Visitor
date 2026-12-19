@@ -124,9 +124,11 @@ sys.path.insert(0, str(prefix / "core"))
 import visitor_graft
 visitor_graft.patch_real_soname(prefix / "runtime" / "llama-bin" / "libllamz.so.1.2.0", "libllama.so.1", "libllamz.so.1")
 PYEOF
+readelf -d "$PREFIX/runtime/llama-bin/libllamz.so.1.2.0" | grep -q 'Library soname: \[libllamz.so.1\]' || fail "failed to patch the real libllama SONAME"
 
 log "building Visitor runtime payload"
 "$PREFIX/runtime/build.sh" "$WORKDIR/llama.cpp" "$PREFIX/runtime/llama-bin" "$PREFIX/runtime/libllama-vstrx.so"
+readelf -d "$PREFIX/runtime/libllama-vstrx.so" | grep -q 'Shared library: \[libllamz.so.1\]' || fail "Visitor payload did not link against the patched real libllama"
 rm -f "$PREFIX/runtime/llama-bin/libllamz.so.1" "$PREFIX/runtime/llama-bin/libllamz.so.1.2.0"
 
 mkdir -p "$PREFIX/bin"

@@ -81,6 +81,8 @@ const detailItems = [
   {id: 'back', label: 'Back'},
 ]
 
+const MODEL_PAGE_SIZE = 8
+
 const injectionSteps = [
   'Validate source artifact',
   'Copy model and freeze source checksum',
@@ -299,7 +301,7 @@ async function scanSystem() {
     findGgufSystem(12000),
   ])
   const files = [...new Set(groups.flat())]
-  return Promise.all(
+  const models = await Promise.all(
     files.map(async (file) => {
       try {
         const info = await stat(file)
@@ -309,6 +311,13 @@ async function scanSystem() {
       }
     }),
   )
+  const rank = (model: Model) => {
+    if (model.visitorArtifact) return 3
+    if (model.compatibility === 'compatible') return 0
+    if (model.compatibility === 'needs validation') return 1
+    return 2
+  }
+  return models.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
 }
 
 async function runInjection(
@@ -681,6 +690,9 @@ function App() {
     if (screen === 'done' && key.return) setScreen('details')
   })
 
+  const modelWindowStart = Math.max(0, Math.min(modelIndex - 3, Math.max(0, models.length - MODEL_PAGE_SIZE)))
+  const visibleModels = models.slice(modelWindowStart, modelWindowStart + MODEL_PAGE_SIZE)
+
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1}>
       <Header />
@@ -726,10 +738,13 @@ function App() {
 
       {screen === 'models' && (
         <Box flexDirection="column">
-          <Text bold>System models <Text dimColor>{models.length} found</Text></Text>
+          <Text bold>System models <Text dimColor>{models.length} found{models.length > MODEL_PAGE_SIZE ? ` · showing ${modelWindowStart + 1}-${Math.min(models.length, modelWindowStart + MODEL_PAGE_SIZE)}` : ''}</Text></Text>
           <Newline />
           {models.length === 0 && <Text color="yellow">No GGUF artifacts over 50 MB were found in the scanned locations.</Text>}
-          {models.map((model, index) => <ModelLine key={model.path} model={model} active={index === modelIndex} />)}
+          {visibleModels.map((model, offset) => {
+            const index = modelWindowStart + offset
+            return <ModelLine key={model.path} model={model} active={index === modelIndex} />
+          })}
         </Box>
       )}
 

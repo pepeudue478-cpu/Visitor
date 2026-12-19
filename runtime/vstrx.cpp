@@ -461,7 +461,7 @@ std::vector<uint8_t> make_random_rows(enum ggml_type type, int64_t width, int64_
     return out;
 }
 
-uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, bool growing) {
+uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, bool growing, const std::vector<std::string> & trigger_terms = {}) {
     if (growth == 0 || growth % 32 != 0) throw std::runtime_error("neuron growth must be a positive multiple of 32");
     gguf_layout layout = scan_gguf_layout(runtime.model_path);
     std::map<std::string, bool> target_modes;
@@ -612,6 +612,7 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     structure["turn"] = runtime.plastic_turn;
     structure["layers"] = layout.layers;
     structure["growth_per_layer"] = growth;
+    structure["trigger_terms"] = trigger_terms;
     structure["old_n_ff"] = layout.n_ff;
     structure["new_n_ff"] = growing ? layout.n_ff + growth : layout.n_ff - growth;
     structure["behavior"] = growing ? "zero-initialized output synapses preserve the prior function" : "inactive trailing neurons physically removed";
@@ -645,8 +646,8 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     return growth * layout.layers;
 }
 
-uint64_t grow_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth) {
-    return reshape_feed_forward_neurons(runtime, growth, true);
+uint64_t grow_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms = {}) {
+    return reshape_feed_forward_neurons(runtime, growth, true, trigger_terms);
 }
 
 uint64_t prune_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth) {
@@ -1427,6 +1428,7 @@ void refresh_shared_state(vstrx_runtime & runtime) {
     runtime.structure_generations = 0;
     runtime.structure_last_turn = 0;
     runtime.structure_growth_per_layer = 0;
+    runtime.structure_trigger_terms.clear();
     runtime.adaptations.clear();
     runtime.adaptation_records.clear();
     std::set<std::string> pruned_ids;
@@ -1463,6 +1465,7 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                 ++runtime.structure_generations;
                 runtime.structure_last_turn = std::max<uint64_t>(runtime.structure_last_turn, uint64_t(json_number(structure, "turn", 0)));
                 runtime.structure_growth_per_layer = uint64_t(json_number(structure, "growth_per_layer", runtime.structure_growth_per_layer));
+                runtime.structure_trigger_terms = json_strings(structure, "trigger_terms");
             }
         } else if (rec.type == "vstrx-mutation") {
             const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
@@ -1536,6 +1539,7 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                     ++structure_generations;
                     structure_last_turn = std::max<uint64_t>(structure_last_turn, uint64_t(json_number(structure, "turn", 0)));
                     structure_growth_per_layer = uint64_t(json_number(structure, "growth_per_layer", structure_growth_per_layer));
+                    structure_trigger_terms = json_strings(structure, "trigger_terms");
                 }
             } else if (rec.type == "vstrx-mutation") {
                 const json mutation = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
@@ -1592,7 +1596,12 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const json structure_cfg = op.value("structure", json::object());
         const bool explicit_structural_prune = structural_prune_request(user_text);
         const bool explicit_structural_growth = structural_growth_request(user_text);
-        const uint64_t structural_idle = structure_last_turn == 0 || plastic_turn < structure_last_turn ? 0 : plastic_turn - structure_last_turn;
+        uint64_t structure_last_use = structure_last_turn;
+        for (const std::string & term : structure_trigger_terms) {
+            const auto interest = interests.find(term);
+            if (interest != interests.end()) structure_last_use = std::max<uint64_t>(structure_last_use, interest->second.last_turn);
+        }
+        const uint64_t structural_idle = structure_last_use == 0 || plastic_turn < structure_last_use ? 0 : plastic_turn - structure_last_use;
         const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
         const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
@@ -1608,6 +1617,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             const uint64_t removed = prune_feed_forward_neurons(*this, amount);
             if (structure_generations > 0) --structure_generations;
             structure_growth_per_layer = 0;
+            structure_trigger_terms.clear();
             structure_last_turn = plastic_turn;
             last_mutation_turn = plastic_turn;
             append_interest_state(*this);
@@ -1619,9 +1629,17 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         if (json_bool(structure_cfg, "enabled", false) && structure_generations < max_generations &&
             (explicit_structural_growth || implicit_structural)) {
             const uint64_t growth = uint64_t(json_number(structure_cfg, "growth", 256));
-            const uint64_t added = grow_feed_forward_neurons(*this, growth);
+            std::vector<std::string> trigger_terms;
+            if (implicit_structural) {
+                const uint64_t threshold = uint64_t(json_number(structure_cfg, "implicit_threshold", 5));
+                for (const auto & item : interests) {
+                    if (item.second.count >= threshold && item.second.last_turn == plastic_turn) trigger_terms.push_back(item.first);
+                }
+            }
+            const uint64_t added = grow_feed_forward_neurons(*this, growth, trigger_terms);
             ++structure_generations;
             structure_growth_per_layer = growth;
+            structure_trigger_terms = trigger_terms;
             structure_last_turn = plastic_turn;
             last_mutation_turn = plastic_turn;
             append_interest_state(*this);
