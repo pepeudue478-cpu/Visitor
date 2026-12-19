@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T08:37:40Z",
+  "recorded_at_utc": "2026-12-19T09:20:00Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": {
     "path": "local validation artifact (not distributed)",
@@ -156,6 +156,18 @@
     {
       "capability": "consolidated artifact behavioral stability control",
       "evidence": "Before pruning, ungrafted stock llama.cpp produced coherent output for both the marine-biology target prompt and a neutral ocean prompt. The target answer was a coherent Mariana Trench fact and the neutral answer matched the baseline ocean-coverage response, with no biology token repetition. After pruning, ungrafted stock llama.cpp loaded the artifact and answered \"How can I help you today?\" to Hello."
+    },
+    {
+      "capability": "cyclic-generation repair",
+      "evidence": "A Llama artifact with 4096 semantically wired grown neurons generated an exact repeating Banana token cycle. The runtime detected the cyclic low-entropy suffix, reduced grown-neuron output fraction from 0.002 to 0.0005, and appended vstrx-repair; artifact sha256 eef8c67ea2fd735870d97d16aa3f422953330b52706e3459e63dd11f9db82615."
+    },
+    {
+      "capability": "small-model llama-architecture validation",
+      "evidence": "SmolLM2 135M (GGUF architecture llama) accepted the same embedded runtime, produced explicit chemistry mutation vstrx-3364808135ee2c2e, grew and semantically wired 7680 feed-forward neurons, and the structurally modified artifact loaded in ungrafted stock llama.cpp; artifact sha256 09133fb35785590b4712e97c9ff082e6d8886a2108bf9817337b000873777021."
+    },
+    {
+      "capability": "same-process live plasticity",
+      "evidence": "In one continuously running llama-server process, explicit chemistry adaptation produced mutation vstrx-705c982d64033d1b. Without restarting or reloading the server, the indirect prompt \"The science I want to study is\" moved \" chemistry\" from rank 88 / -6.4868 logprob to rank 80 / -6.3768 on the next independent completion query. Artifact sha256 9aac1cb5ca5b62ca07a47d298bb1d3a7d3bd4b4dd7461ae623f60b6b19b183be."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

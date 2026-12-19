@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${VISITOR_PREFIX:-$HOME/.local/share/visitor}"
 BIN_DIR="${VISITOR_BIN_DIR:-$HOME/.local/bin}"
 LLAMA_COMMIT="5079a972341cd8a0efc6af42e3ee5ea604d1c8a7"
+LLAMA_ARCHIVE_SHA256="ca4490cb82efd514bf106d75775e64f5beacaf4a361be678e5b2a09ded82988c"
 
 while (($#)); do
   case "$1" in
@@ -41,7 +42,7 @@ cleanup() {
 trap cleanup EXIT
 
 missing=()
-for cmd in python3 node npm curl tar g++ make readelf; do need "$cmd"; done
+for cmd in python3 curl tar g++ make readelf sha256sum; do need "$cmd"; done
 if ((${#missing[@]})); then
   printf '[visitor] missing build requirements: %s\n' "${missing[*]}" >&2
   printf '[visitor] install them with your system package manager, then rerun install.sh.\n' >&2
@@ -56,6 +57,40 @@ for item in apps core runtime patches lab validation docs assets requirements.tx
   cp -a "$ROOT/$item" "$PREFIX/$item"
 done
 rm -f "$PREFIX/runtime/libllama-vstrx.so"
+
+node_ready=false
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+  if node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' >/dev/null 2>&1; then
+    node_ready=true
+  fi
+fi
+if [[ "$node_ready" != true ]]; then
+  case "$(uname -m)" in
+    x86_64|amd64)
+      node_arch="x64"
+      node_sha="666148b9fe0c7e1301cc1b029e33a45e9e4a893f68d2d2bb1cc88a931a88a004"
+      ;;
+    aarch64|arm64)
+      node_arch="arm64"
+      node_sha="911d9c07af38c82be22cd0a3db613aabc578ba940b35380aeedadd6d48070bc1"
+      ;;
+    *)
+      fail "node.js 20+ is required and no automatic download is available for architecture $(uname -m)"
+      ;;
+  esac
+  node_version="v22.13.1"
+  node_archive="node-$node_version-linux-$node_arch.tar.gz"
+  log "installing Node.js $node_version runtime dependency"
+  curl -L --fail --retry 3 -o "$WORKDIR/$node_archive" "https://nodejs.org/dist/$node_version/$node_archive"
+  printf '%s  %s\n' "$node_sha" "$WORKDIR/$node_archive" | sha256sum -c - >/dev/null
+  mkdir -p "$PREFIX/runtime/node"
+  tar -xzf "$WORKDIR/$node_archive" -C "$PREFIX/runtime/node" --strip-components=1
+fi
+if [[ -x "$PREFIX/runtime/node/bin/node" ]]; then
+  export PATH="$PREFIX/runtime/node/bin:$PATH"
+fi
+command -v node >/dev/null 2>&1 || fail "node.js 20+ is required"
+command -v npm >/dev/null 2>&1 || fail "npm is required"
 
 log "creating Python environment"
 python3 -m venv "$PREFIX/.venv"
@@ -80,6 +115,7 @@ fi
 log "downloading llama.cpp $LLAMA_COMMIT"
 curl -L --fail --retry 3 -o "$WORKDIR/llama.cpp.tar.gz" \
   "https://github.com/ggml-org/llama.cpp/archive/$LLAMA_COMMIT.tar.gz"
+printf '%s  %s\n' "$LLAMA_ARCHIVE_SHA256" "$WORKDIR/llama.cpp.tar.gz" | sha256sum -c - >/dev/null
 mkdir -p "$WORKDIR/llama.cpp"
 tar -xzf "$WORKDIR/llama.cpp.tar.gz" -C "$WORKDIR/llama.cpp" --strip-components=1
 
@@ -144,6 +180,7 @@ chmod +x "$PREFIX/bin/vh-llama-cli"
 cat > "$BIN_DIR/vh-cli" <<EOF2
 #!/usr/bin/env bash
 export VISITOR_HOME="$PREFIX"
+export PATH="$PREFIX/runtime/node/bin:\$PATH"
 cd "$PREFIX/apps/tui"
 exec "$PREFIX/apps/tui/node_modules/.bin/tsx" "$PREFIX/apps/tui/src/App.tsx" "\$@"
 EOF2
