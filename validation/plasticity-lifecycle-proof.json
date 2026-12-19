@@ -1,5 +1,5 @@
 {
- "recorded_at_utc": "2026-12-19T12:15:00Z",
+ "recorded_at_utc": "2026-12-19T12:05:00Z",
  "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
  "model": {
   "path": "local validation artifact (not distributed)",
@@ -232,6 +232,10 @@
   {
    "capability": "automatic structural pruning on final payload",
    "evidence": "After automatic growth (101757739 -> 110329089 bytes), eight consecutive neutral turns without the triggering interest caused Visitor to physically remove the grown neurons: artifact size dropped back to 101758102 bytes at neutral turn 8 and stayed stable through turn 10. Ungrafted stock llama-cli loaded and generated from the pruned artifact. The complete automatic lifecycle - implicit interest, synaptic adaptation, structural growth, inactivity-driven structural pruning - is validated on the final release build."
+  },
+  {
+   "capability": "release-final build validation (final32)",
+   "evidence": "The final repository state including in-place re-verification (commit b4725c1) was installed from scratch in a clean environment as /tmp/visitor-final32: zero error/fatal/warning lines, no build residue, working launchers. The complete user journey then passed end-to-end through the real terminal UI: fresh model injection (Visitor embedded), in-place artifact re-verification (controller and runtime graft re-verified, 7 records), runtime graft install and restore through the TUI menus, explicit chemistry mutation vstrx-c4aa2f3ce9a58516 (records 3 -> 5), clean Hello negative control, and zero residue after restore. This is the build state validated for publication."
   }
  ],
  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
