@@ -269,7 +269,7 @@ bool decode_tokens(llama_context * ctx, const std::vector<llama_token> & tokens,
     return rc == 0;
 }
 
-std::string run_model_json(llama_model * model, const std::string & system, const std::string & user, bool raw_prompt = false) {
+std::string run_model_json(llama_model * model, const std::string & system, const std::string & user, bool raw_prompt = false, int max_tokens = 192) {
     if (!model) return "";
     auto free_ctx = real_free_ctx();
     auto tok = real_tokenize();
@@ -338,7 +338,7 @@ std::string run_model_json(llama_model * model, const std::string & system, cons
 
     std::string out;
     if (ok && smpl) {
-        for (int step = 0; step < 192; ++step) {
+        for (int step = 0; step < max_tokens; ++step) {
             const llama_token id = sample_fn(smpl, ctx, -1);
             if (id == LLAMA_TOKEN_NULL || eog_fn(vocab, id)) break;
             char buf[256];
@@ -346,7 +346,7 @@ std::string run_model_json(llama_model * model, const std::string & system, cons
             if (n > 0) out.append(buf, n);
             if (!decode_tokens(ctx, std::vector<llama_token>{id}, pos, true)) break;
             ++pos;
-            if (out.find('}') != std::string::npos && out.size() > out.find('}') + 2) break;
+            if (!raw_prompt && out.find('}') != std::string::npos && out.size() > out.find('}') + 2) break;
         }
     }
     if (smpl) sampler_free_fn(smpl);
@@ -402,7 +402,11 @@ vstrx_json probe_model(const vstrx_json & body) {
     }
     bool raw_prompt = false;
     if (body.contains("raw_prompt") && body.at("raw_prompt").is_boolean()) raw_prompt = body.at("raw_prompt").get<bool>();
-    const std::string content = run_model_json(model, system, user, raw_prompt);
+    int max_tokens = 192;
+    if (body.contains("max_tokens") && body.at("max_tokens").is_number()) max_tokens = body.at("max_tokens").get<int>();
+    if (body.contains("n_predict") && body.at("n_predict").is_number()) max_tokens = std::min(max_tokens, body.at("n_predict").get<int>());
+    max_tokens = std::clamp(max_tokens, 1, 192);
+    const std::string content = run_model_json(model, system, user, raw_prompt, max_tokens);
     if (fresh_model && model && real_model_free()) real_model_free()(model);
     vstrx_json out = vstrx_json::object();
     out["choices"] = vstrx_json::array({{
