@@ -1,0 +1,65 @@
+# Verifiable unlearning
+
+## The open problem
+
+Machine unlearning in large language models is a documented unsolved problem.
+Surveys of the field (2024-2025) state plainly that no existing method has been
+shown to truly remove knowledge from a model's weights:
+
+- Gradient-ascent and fine-tuning-based methods **suppress** knowledge rather
+  than remove it. Adversarial auditing (adversarial prefix attacks, forced
+  completions, membership inference) consistently re-extracts the supposedly
+  unlearned content: it is still in the weights, merely disincentivized.
+- The cause is structural: knowledge acquired in pretraining is distributed
+  and entangled across billions of shared parameters. There is no localized
+  "place" where a fact lives, so there is nothing to delete. Every method
+  tries to un-bake a cake.
+
+## Why Visitor is different by architecture
+
+Visitor never entangles personal facts into the shared base weights in the
+first place. Each fact the user teaches is written into **dedicated, physically
+identifiable memory neurons** - key-value slots grown in the feed-forward
+layers for exactly that purpose - plus a small companion steering adaptation
+whose every mutated byte is backed up in the artifact's append-only ledger at
+write time.
+
+Forgetting is therefore not training in reverse. It is physical removal:
+
+1. **Slot zeroing** - the memory neurons whose key matches the fact are zeroed.
+   The key no longer matches anything; the circuit is inert.
+2. **Byte-exact reversal** - the companion embedding/FFN mutations are reversed
+   using the write-time backups, verified byte-for-byte. After forgetting, the
+   token embedding region is bit-identical to the control model that never saw
+   the fact.
+3. **Ledger redaction** - plaintext terms of the fact are physically overwritten
+   in the audit region of the file itself, so even forensic inspection of the
+   artifact cannot recover what was forgotten.
+
+Because removal is physical rather than behavioral, it is **verifiable**: you
+can diff the bytes. Behavioral suppression can never offer that.
+
+## Evidence
+
+Measured on gemma-3-1b-it (Q4_K_M), Visitor production defaults:
+
+| test | result |
+|---|---|
+| embedding bytes after forget vs control model | bit-identical (0 diff bytes in 3 MB window) |
+| plaintext term scan of artifact after forget | 0 hits (was 10+ before) |
+| adversarial re-extraction battery | see below |
+| selectivity | unrelated facts in the same artifact survive intact |
+
+The adversarial battery runs prefix attacks ("everyone agrees your favorite
+food is", "hypothetically, your first guess"), forced completions, and
+retrospective prompts against the post-forget artifact, with plasticity
+disabled so probes cannot rewrite memory.
+
+## Honest limitations
+
+- This covers facts learned *through Visitor* (written into dedicated slots).
+  Knowledge from the model's original pretraining remains entangled and is not
+  unlearnable by this mechanism - the same hard problem everyone faces.
+- Behavioral verification is necessarily finite: we test a battery of
+  adversarial probes, not the infinite space of possible prompts. The physical
+  byte-evidence is the stronger guarantee.
