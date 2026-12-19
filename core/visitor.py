@@ -253,8 +253,8 @@ def cmd_inject(args: argparse.Namespace) -> None:
     interests = iter_records(path, {"vstrx-interest"})
     existing_interest = next((r for r in reversed(interests) if r["type"] == "vstrx-interest"), None)
     interest_payload = initial_interest_record()
-    if existing_interest and existing_interest["payload"].rstrip() == interest_payload.rstrip():
-        out["interest_memory"] = "already embedded"
+    if existing_interest:
+        out["interest_memory"] = "preserved"
     else:
         irec = append_record(path, "vstrx-interest", interest_payload)
         out["interest_memory"] = {k: v for k, v in irec.items() if k != "payload"}
