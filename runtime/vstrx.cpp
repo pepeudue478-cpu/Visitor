@@ -1412,10 +1412,11 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     std::vector<float> outnorm;
     if (!calibrated_keys.empty()) {
         const auto norm_tensor = find_tensor(runtime.model_path, "output_norm.weight");
-        if (norm_tensor.found && norm_tensor.width == token_tensor.width) {
+        if (norm_tensor.width == token_tensor.width && norm_tensor.width > 0) {
             outnorm = read_tensor_row_float(f.get(), norm_tensor, 0);
         }
     }
+    if (!calibrated_keys.empty()) input_directions.clear();
     for (auto direction : calibrated_keys) {
         if (direction.size() != size_t(token_tensor.width)) continue;
         if (outnorm.size() == direction.size()) {
@@ -1447,7 +1448,7 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     if (input_directions.empty() || output_directions.empty()) return 0;
 
     uint64_t wired = 0;
-    uint64_t memory_first_layer = 0, memory_last_layer = std::min<uint64_t>(layout.layers, 4);
+    uint64_t memory_first_layer = layout.layers > 5 ? layout.layers - 5 : 0, memory_last_layer = layout.layers;
     if (const char * env_layers = getenv("VSTRX_MEMORY_LAYERS")) {
         unsigned a = 0, b = 0;
         if (sscanf(env_layers, "%u-%u", &a, &b) == 2 && b > a) {
@@ -1534,6 +1535,34 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     return wired;
 }
 
+
+uint64_t reinforce_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_t slot_count, double factor) {
+    const auto token_tensor = find_tensor(runtime.model_path, "token_embd.weight");
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) return 0;
+    std::unique_ptr<FILE, file_closer> f(raw);
+    uint64_t scaled = 0;
+    const uint64_t first_layer = layout.layers > 5 ? layout.layers - 5 : 0;
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
+        const auto down = find_tensor(runtime.model_path, prefix + "down.weight");
+        if (down.rows != token_tensor.width || int64_t(slot_start + slot_count) > down.width) continue;
+        for (int64_t row = 0; row < down.rows; ++row) {
+            auto vals = read_tensor_row_float(f.get(), down, row);
+            bool touched = false;
+            for (uint64_t col = 0; col < slot_count; ++col) {
+                const size_t idx = size_t(slot_start + col);
+                if (idx < vals.size() && vals[idx] != 0.0f) { vals[idx] *= float(factor); touched = true; }
+            }
+            if (touched) write_tensor_row_float(f.get(), down, row, vals);
+        }
+        ++scaled;
+    }
+    (void)first_layer;
+    return scaled;
+}
+
 std::string memory_fact_key(const std::vector<std::string> & terms) {
     std::vector<std::string> sorted = terms;
     std::sort(sorted.begin(), sorted.end());
@@ -1590,11 +1619,26 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                          const std::function<json(const json &)> * probe_model = nullptr) {
     try {
         const std::string key = memory_fact_key(content_terms);
-        for (const auto & existing : runtime.memory_fact_keys) {
-            if (existing == key) {
-                error = "memory fact already stored";
-                return false;
+        for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
+            if (runtime.memory_fact_keys[fi] != key) continue;
+            if (fi < runtime.memory_fact_slots.size()) {
+                const uint64_t existing_start = runtime.memory_fact_slots[fi];
+                const double factor = 1.4;
+                const uint64_t scaled = reinforce_memory_slots(runtime, existing_start, 8, factor);
+                json crecord = json::object();
+                crecord["format"] = "vstrx.memory-consolidate.v0";
+                crecord["turn"] = runtime.plastic_turn;
+                crecord["fact"] = "memory consolidation: " + fact_text;
+                crecord["slot_start"] = existing_start;
+                crecord["factor"] = factor;
+                crecord["layers_scaled"] = scaled;
+                const std::string cdumped = crecord.dump();
+                append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(cdumped.begin(), cdumped.end()));
+                error = "memory fact consolidated";
+                return true;
             }
+            error = "memory fact already stored";
+            return false;
         }
         uint64_t slots_per_fact = 8;
         if (const char * env_slots = getenv("VSTRX_MEMORY_SLOTS")) {
@@ -1631,20 +1675,44 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         if (getenv("VSTRX_MEMORY_NO_CALIB") != nullptr) use_calibrated = false;
         if (probe_model != nullptr && use_calibrated) {
-            const std::vector<std::string> user_prompts = {
+            std::vector<std::string> user_prompts = {
                 "The user's favorite food is",
                 "What the user likes most is",
                 "Tell me about the user and their life",
                 "The user grew up in",
                 "Something important to the user is",
             };
-            const std::vector<std::string> neutral_prompts = {
+            std::vector<std::string> neutral_prompts = {
                 "The capital of France is",
                 "What the engine does is",
                 "Tell me about the ocean and its waves",
                 "The molecule consists of",
                 "Something important to the system is",
             };
+            std::string topic;
+            static const std::vector<std::string> generic = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much"};
+            for (const auto & term : content_terms) {
+                if (term == content_terms.back() || term.size() < 4) continue;
+                bool is_generic = false;
+                for (const auto & g : generic) if (term == g) { is_generic = true; break; }
+                if (!is_generic) { topic = term; break; }
+            }
+            if (!topic.empty() && getenv("VSTRX_MEMORY_NO_TOPIC") == nullptr) {
+                user_prompts = {
+                    "The user's favorite " + topic + " is",
+                    "What " + topic + " does the user like most",
+                    "The user loves this " + topic,
+                    "Tell me about the user and their " + topic,
+                    "The user's preferred " + topic + " is",
+                };
+                neutral_prompts = {
+                    "The user grew up in",
+                    "Tell me about the user and their life",
+                    "The user is happy today",
+                    "Something the user does is",
+                    "The user lives in",
+                };
+            }
             const std::vector<float> key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
             if (!key.empty()) calibrated_keys.push_back(key);
         }
@@ -1674,6 +1742,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         runtime.memory_slots_used += slots_per_fact;
         runtime.memory_fact_keys.push_back(key);
+        runtime.memory_fact_slots.push_back(slot_start);
         json record = json::object();
         record["format"] = "vstrx.memory-write.v0";
         record["turn"] = runtime.plastic_turn;
@@ -2245,6 +2314,7 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["memory_slots_total"] = runtime.memory_slots_total;
     state["memory_slots_used"] = runtime.memory_slots_used;
     state["memory_fact_keys"] = runtime.memory_fact_keys;
+    state["memory_fact_slots"] = runtime.memory_fact_slots;
     state["interests"] = json::array();
     std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
     std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
@@ -2610,6 +2680,12 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             if (state.contains("memory_fact_keys") && state.at("memory_fact_keys").is_array()) {
                 runtime.memory_fact_keys = json_strings(state, "memory_fact_keys");
             }
+            runtime.memory_fact_slots.clear();
+            if (state.contains("memory_fact_slots") && state.at("memory_fact_slots").is_array()) {
+                for (const auto & v : state.at("memory_fact_slots")) {
+                    if (v.is_number()) runtime.memory_fact_slots.push_back(v.get<uint64_t>());
+                }
+            }
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
                 for (const auto & item : state.at("interests")) {
@@ -2863,6 +2939,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                     zero_ffn_rows(*this, memory_block_start, memory_slots_used);
                     memory_slots_used = 0;
                     memory_fact_keys.clear();
+                    memory_fact_slots.clear();
                     json memory_forget = json::object();
                     memory_forget["format"] = "vstrx.memory-forget.v0";
                     memory_forget["turn"] = plastic_turn;
@@ -2886,7 +2963,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 return out;
             }
         }
-        if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
+        const bool memory_candidate = possible_personal_content(user_text) && extract_memory_fact(user_text).present;
+        if (!memory_candidate && !explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
             out.message = "vstrx cooldown";
             return out;
         }
@@ -3072,7 +3150,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
-            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.1);
+            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.03);
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
                 try { memory_fraction = std::stod(env_fraction); } catch (...) {}
             }
