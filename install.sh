@@ -33,6 +33,7 @@ while (($#)); do
 done
 
 WORKDIR="$(mktemp -d /tmp/visitor-build.XXXXXX)"
+trap 'rm -rf "$WORKDIR"' EXIT
 
 log() { printf '[visitor] %s\n' "$*"; }
 fail() { printf '[visitor] error: %s\n' "$*" >&2; exit 1; }
