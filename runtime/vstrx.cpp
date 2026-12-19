@@ -1371,7 +1371,8 @@ void zero_ffn_rows(vstrx_runtime & runtime, uint64_t row_start, uint64_t count) 
 
 uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_t slot_count,
                            const std::vector<std::string> & key_terms, const std::vector<std::string> & value_terms,
-                           double output_fraction, const std::vector<std::vector<float>> & calibrated_keys = {}) {
+                           double output_fraction, const std::vector<std::vector<float>> & calibrated_keys = {},
+                           const std::vector<std::vector<float>> & probed_value_vectors = {}) {
     if (slot_count == 0 || key_terms.empty() || value_terms.empty()) return 0;
     const auto tokenizer_tokens = load_tokens(runtime.model_path);
     auto key_rows = select_token_rows(tokenizer_tokens, key_terms, 1, 8);
@@ -1408,8 +1409,21 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         for (float & x : direction) x /= norm;
         input_directions.push_back(std::move(direction));
     }
+    std::vector<float> outnorm;
+    if (!calibrated_keys.empty()) {
+        const auto norm_tensor = find_tensor(runtime.model_path, "output_norm.weight");
+        if (norm_tensor.found && norm_tensor.width == token_tensor.width) {
+            outnorm = read_tensor_row_float(f.get(), norm_tensor, 0);
+        }
+    }
     for (auto direction : calibrated_keys) {
         if (direction.size() != size_t(token_tensor.width)) continue;
+        if (outnorm.size() == direction.size()) {
+            for (size_t i = 0; i < direction.size(); ++i) {
+                const float g = outnorm[i];
+                direction[i] /= (std::fabs(g) > 1e-4f ? g : 1.0f);
+            }
+        }
         const float norm = l2norm(direction);
         if (norm <= 0 || !std::isfinite(norm)) continue;
         for (float & x : direction) x /= norm;
@@ -1422,6 +1436,13 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         if (norm <= 0 || !std::isfinite(norm)) continue;
         for (float & x : direction) x /= norm;
         output_directions.push_back(std::move(direction));
+    }
+    for (auto direction : probed_value_vectors) {
+        if (direction.size() != size_t(token_tensor.width)) continue;
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) continue;
+        for (float & x : direction) x /= norm;
+        output_directions.insert(output_directions.begin(), std::move(direction));
     }
     if (input_directions.empty() || output_directions.empty()) return 0;
 
@@ -1575,7 +1596,10 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 return false;
             }
         }
-        constexpr uint64_t slots_per_fact = 8;
+        uint64_t slots_per_fact = 8;
+        if (const char * env_slots = getenv("VSTRX_MEMORY_SLOTS")) {
+            try { slots_per_fact = std::max<uint64_t>(8, std::stoul(env_slots)); } catch (...) {}
+        }
         constexpr uint64_t block = 256;
         if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
             const auto gate0 = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
@@ -1593,13 +1617,12 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
         std::vector<std::string> key_terms;
-        for (const char * user_term : {"user", "you", "your", "preference"}) key_terms.emplace_back(user_term);
+        for (const char * user_term : {"user", "you", "your", "yours", "preference"}) key_terms.emplace_back(user_term);
         if (getenv("VSTRX_MEMORY_CONTENT_KEYS") != nullptr) {
             for (const auto & term : content_terms) key_terms.push_back(term);
         }
         std::vector<std::string> value_terms;
         if (!content_terms.empty()) value_terms.push_back(content_terms.back());
-        if (content_terms.size() > 1) value_terms.push_back(content_terms.front());
         std::vector<std::vector<float>> calibrated_keys;
         bool use_calibrated = true;
         if (const char * env_layers = getenv("VSTRX_MEMORY_LAYERS")) {
@@ -1623,7 +1646,26 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             const std::vector<float> key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
             if (!key.empty()) calibrated_keys.push_back(key);
         }
-        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction, calibrated_keys);
+        std::vector<std::vector<float>> probed_values;
+        const char * value_mode = getenv("VSTRX_MEMORY_VALUE_MODE");
+        if (probe_model != nullptr && value_mode != nullptr && std::string(value_mode) == "probe" && !content_terms.empty()) {
+            const std::string & term = content_terms.back();
+            std::vector<std::string> pos = {
+                "I really like " + term + ".",
+                term + " is wonderful.",
+                "People enjoy " + term + " a lot.",
+                "She always prefers " + term + ".",
+            };
+            std::vector<std::string> negv = {
+                "I really like things.",
+                "things are wonderful.",
+                "People enjoy stuff a lot.",
+                "She always prefers things.",
+            };
+            const std::vector<float> vdir = probe_embedding_direction(*probe_model, pos, negv);
+            if (!vdir.empty()) probed_values.push_back(vdir);
+        }
+        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction, calibrated_keys, probed_values);
         if (wired == 0) {
             error = "no tokenizer grounding for memory slots";
             return false;
