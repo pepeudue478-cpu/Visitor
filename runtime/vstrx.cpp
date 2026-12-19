@@ -1385,8 +1385,8 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
                            const std::vector<std::vector<float>> & topic_keys = {}) {
     if (slot_count == 0 || key_terms.empty() || value_terms.empty()) return 0;
     const auto tokenizer_tokens = load_tokens(runtime.model_path);
-    auto key_rows = select_token_rows(tokenizer_tokens, key_terms, 1, 8);
-    if (key_rows.empty()) key_rows = select_subword_rows(tokenizer_tokens, key_terms, 8);
+    auto key_rows = select_token_rows(tokenizer_tokens, key_terms, 1, 24);
+    if (key_rows.empty()) key_rows = select_subword_rows(tokenizer_tokens, key_terms, 24);
     auto value_rows = select_token_rows(tokenizer_tokens, value_terms, 1, 8);
     if (value_rows.empty()) value_rows = select_subword_rows(tokenizer_tokens, value_terms, 8);
     if (key_rows.empty() || value_rows.empty()) return 0;
@@ -1495,7 +1495,7 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     // homeostatic negative feedback: blend a fraction of the value direction into the up row
     // so activation drops once the content is already present in the hidden state, which
     // breaks the self-reinforcing repetition loop of constant-pressure injection
-    double homeostasis = 0.5;
+    double homeostasis = 0.0;
     if (const char * env_h = getenv("VSTRX_MEMORY_HOMEOSTASIS")) {
         try { homeostasis = std::stod(env_h); } catch (...) {}
         if (homeostasis < 0) homeostasis = 0;
@@ -1611,7 +1611,9 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
             direction_scales.push_back(existing_rms * output_fraction / rms);
         }
 
-        for (int64_t row = 0; row < down.rows; ++row) {
+        // slots only activate where keys are wired (other layers have zero gate/up rows);
+        // rewriting down columns elsewhere is wasted I/O that dominates write latency
+        if (wire_keys_here) for (int64_t row = 0; row < down.rows; ++row) {
             auto vals = read_tensor_row_float(f.get(), down, row);
             for (uint64_t col = 0; col < slot_count; ++col) {
                 const size_t direction_index = size_t(col) % output_directions.size();
@@ -1710,7 +1712,7 @@ std::vector<float> probe_embedding_direction(
     if (const char * env_gain = getenv("VSTRX_MEMORY_SUBTRACT_GAIN")) {
         try { subtract_gain = std::max(0.5, std::stod(env_gain)); } catch (...) {}
     } else {
-        subtract_gain = 1.6;
+        subtract_gain = 1.0;
     }
     for (const auto & text : negative_prompts) {
         const auto emb = embed(text);
@@ -2626,6 +2628,13 @@ memory_fact extract_memory_fact(const std::string & user_text) {
         }
     }
     if (best == std::string::npos) return out;
+    if (!is_explicit) {
+        const bool interrogative = user_text.find('?') != std::string::npos ||
+            lower.rfind("what", 0) == 0 || lower.rfind("que ", 0) == 0 || lower.rfind("cual", 0) == 0 ||
+            lower.rfind("who", 0) == 0 || lower.rfind("cuando", 0) == 0 || lower.rfind("when", 0) == 0 ||
+            lower.rfind("how", 0) == 0 || lower.rfind("como", 0) == 0 || lower.rfind("why", 0) == 0;
+        if (interrogative) return out;
+    }
     std::string fact = user_text.substr(best + best_len);
     const size_t punct = fact.find_first_of("\n.!?");
     if (punct != std::string::npos) fact.resize(punct);
@@ -3100,6 +3109,10 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                     std::string & error) {
     vstrx_result out;
     out.active = true;
+    if (getenv("VSHIM_NO_PLASTICITY") != nullptr) {
+        out.message = "plasticity bypassed";
+        return out;
+    }
     try {
         const bool timing = getenv("VSHIM_DEBUG") != nullptr;
         const auto t0 = std::chrono::steady_clock::now();
@@ -3410,7 +3423,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
-            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.03);
+            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.025);
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
                 try { memory_fraction = std::stod(env_fraction); } catch (...) {}
             }
