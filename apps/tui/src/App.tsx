@@ -257,6 +257,9 @@ async function runInjection(
   if (path.resolve(selected.path) === path.resolve(outputPath)) {
     throw new Error('source already carries the Visitor output name; choose the original GGUF')
   }
+  if (existsSync(outputPath)) {
+    throw new Error('target Visitor artifact already exists; refusing to overwrite learned plasticity')
+  }
   const preInspected = await runVisitor(['inspect', selected.path])
   const preInspectData = JSON.parse(preInspected.stdout) as {visitor_records?: number}
   if ((preInspectData.visitor_records ?? 0) > 0) {
@@ -684,4 +687,11 @@ function App() {
   )
 }
 
-render(<App />)
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log(`Visitor injector\n\nUsage: vh-cli\n\nInteractive controls:\n  ↑/↓ move\n  Enter select\n  Esc back\n  Ctrl+C quit\n\nThe interface scans for GGUF models, creates a \"name (VSTRX).gguf\" artifact, and manages the llama.cpp runtime graft.`)
+} else if (!process.stdin.isTTY) {
+  console.error('vh-cli requires an interactive terminal')
+  process.exitCode = 2
+} else {
+  render(<App />)
+}

@@ -1,0 +1,44 @@
+{
+  "recorded_at_utc": "2026-12-19T06:25:00Z",
+  "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
+  "model": "gemma-3-1b-it-Q4_K_M.gguf",
+  "results": [
+    {
+      "capability": "implicit semantic plasticity",
+      "evidence": "A repeated marine-biology interest mutated token embeddings without an explicit adaptation request; mutation vstrx-a570d7f9b8024fdc was recorded in an earlier lifecycle run."
+    },
+    {
+      "capability": "synaptic pruning and regrowth",
+      "evidence": "Inactive adaptation vstrx-9a23ccfa38f50598 was byte-restored and recorded as vstrx-prune; returning to marine biology produced replacement mutation vstrx-39a04e84f8c4bb0b."
+    },
+    {
+      "capability": "fixed-capacity interest memory",
+      "evidence": "A neutral learning turn preserved the GGUF size at 806733851 bytes while updating the fixed vstrx-interest record in place."
+    },
+    {
+      "capability": "structural neuron growth",
+      "evidence": "The embedded runtime rewrote all 26 feed-forward blocks from n_ff 6912 to 7168, adding 256 zero-output neurons per layer (6656 total). The stock llama.cpp runtime loaded the artifact and produced the same seeded 'Hello.' continuation: 'Hello there! How'."
+    },
+    {
+      "capability": "structural neuron pruning and recreation",
+      "evidence": "A later prune operation physically removed those 6656 trailing neurons and restored n_ff to 6912; a subsequent user turn grew 6656 neurons again."
+    },
+    {
+      "capability": "semantic feed-forward steering",
+      "evidence": "Explicit marine-biology adaptation produced token mutation vstrx-2f2ce37c213ea2d1 and feed-forward direction mutation vstrx-147660a63f8271b5 in blk.0.ffn_gate.weight. The FFN mutation used domain-token embedding directions rather than scalar-only amplification."
+    },
+    {
+      "capability": "manual rollback",
+      "evidence": "Rolling back vstrx-147660a63f8271b5 restored its original byte hash exactly; verify-mutation reported matches_original_state=true."
+    },
+    {
+      "capability": "cross-process concurrency control",
+      "evidence": "Two simultaneous identical adaptation requests against the same artifact produced exactly one mutation (vstrx-67323e9165c2586f); the second process observed the shared ledger and reported cooldown."
+    },
+    {
+      "capability": "completion fallback",
+      "evidence": "When generation stopped at the token limit before an end-of-generation token, model-free catch-up still executed the pending plasticity turn."
+    }
+  ],
+  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
+}
