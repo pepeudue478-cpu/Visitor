@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T06:25:00Z",
+  "recorded_at_utc": "2026-12-19T06:44:59.781109+00:00",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": "gemma-3-1b-it-Q4_K_M.gguf",
   "results": [
@@ -54,6 +54,26 @@
     {
       "capability": "measurable semantic movement",
       "evidence": "After one Llama chemistry adaptation, next-token logprob for \" chemistry\" improved from -1.8546 to -1.6933 on the direct chemistry prompt and from -6.4868 to -6.2922 on the indirect prompt \"The science I want to study is\"; indirect rank improved from 88 to 78."
+    },
+    {
+      "capability": "cross-architecture implicit plasticity",
+      "evidence": "A fresh Llama artifact did not mutate on the first marine-biology turn, then autonomously produced mutation vstrx-84182043295c8fd2 on the second repeated turn."
+    },
+    {
+      "capability": "automatic structural neuron growth",
+      "evidence": "After the marine-biology interest reached the embedded threshold, the runtime autonomously grew 4096 feed-forward neurons at turn 7 without an explicit neuron-growth command. The vstrx-structure record shows Llama n_ff 8192 -> 8448 across 16 layers, and stock llama.cpp loaded the resulting artifact."
+    },
+    {
+      "capability": "explicit adaptation requests bypass unrelated cooldown",
+      "evidence": "A repeated Spanish command 'Modifica tus pesos para química' executed mutation vstrx-21d45d2184f17bc4 immediately after a prior mutation-cooldown turn, confirming explicit user-directed adaptation takes precedence over automatic mutation pacing."
+    },
+    {
+      "capability": "unicode and cross-lingual semantic grounding",
+      "evidence": "The Llama runtime preserved the UTF-8 domain 'química', folded it to ASCII for tokenizer lookup, expanded it to English 'chemistry' and 'chemical', and mutated token rows 11742, 30903, 32056, and 52755 in vstrx-21d45d2184f17bc4."
+    },
+    {
+      "capability": "terminal UI external runtime lifecycle",
+      "evidence": "The TypeScript terminal interface discovered both the bundled llama.cpp runtime and an LM Studio-style backend directory, installed the runtime graft into the external backend, and restored that backend cleanly; status transitioned from grafted with backup and real SONAME library to ungrafted with both support files removed."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

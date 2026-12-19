@@ -73,6 +73,10 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Fixed interest memory | The fixed-capacity `vstrx-interest` record updated in place without growing the GGUF. |
 | Llama 3.2 1B | Explicit chemistry adaptation produced mutation `vstrx-97d4c1f662ae0f1e`; 4096 feed-forward neurons were grown, physically pruned, and both artifacts loaded in stock llama.cpp. |
 | Behavioral direction | After that adaptation, the indirect chemistry target improved from rank 88 / -6.4868 logprob to rank 78 / -6.2922. This is measurable movement, not proof of broad learning. |
+| Automatic structural growth | Without an explicit neuron command, repeated marine-biology interest caused Llama to grow 4096 feed-forward neurons at turn 7 (`n_ff` 8192 → 8448 across 16 layers); stock llama.cpp loaded the result. |
+| Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
+| Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |
+| External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
 
 The final validation model at the time of the proof contained these embedded record types:
 
@@ -251,7 +255,7 @@ The runtime graft is a real filesystem modification. It is not disguised as anyt
 
 ## Current boundaries
 
-Visitor currently provides narrow, shape-preserving plasticity. It can alter local token behavior and selected weight rows; it does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning, training, neuron growth, or architecture expansion.
+Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical capacity proof: zero-initialized output synapses preserve the prior function, but the project does not yet claim that new neurons become generally useful representations.
 
 The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above.
 

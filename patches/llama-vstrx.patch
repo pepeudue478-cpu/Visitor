@@ -100,12 +100,33 @@ index 2049008..8a5b7f1 100644
          json assistant_msg = {
              {"role",    "assistant"},
              {"content", content.content}
+diff --git a/tools/cli/cli-context.h b/tools/cli/cli-context.h
+index 15ce4ef..a9b3ef8 100644
+--- a/tools/cli/cli-context.h
++++ b/tools/cli/cli-context.h
+@@ -4,6 +4,7 @@
+ 
+ #include "cli-client.h"
+ #include "cli-server.h"
++#include "vstrx.h"
+ 
+ #include <atomic>
+ #include <memory>
+@@ -34,6 +35,8 @@ struct cli_context {
+     bool has_video  = false;
+ 
+     std::optional<std::ofstream> output_file;
++    vstrx_runtime vstrx;
++    bool vstrx_active = false;
+ 
+     cli_context(const common_params & params);
+     ~cli_context();
 diff --git a/tools/cli/vstrx.cpp b/tools/cli/vstrx.cpp
 new file mode 100644
-index 0000000..17d87ac
+index 0000000..bd35342
 --- /dev/null
 +++ b/tools/cli/vstrx.cpp
-@@ -0,0 +1,1537 @@
+@@ -0,0 +1,1603 @@
 +#include "vstrx.h"
 +
 +#include "base64.hpp"
@@ -126,6 +147,7 @@ index 0000000..17d87ac
 +#include <random>
 +#include <set>
 +#include <stdexcept>
++#include <unordered_map>
 +
 +#if defined(_WIN32)
 +#include <io.h>
@@ -783,14 +805,76 @@ index 0000000..17d87ac
 +    return s;
 +}
 +
++std::string latin_ascii_fold(const std::string & text) {
++    std::string out;
++    for (size_t i = 0; i < text.size(); ++i) {
++        const unsigned char c = (unsigned char) text[i];
++        if (c == 0xc3 && i + 1 < text.size()) {
++            const unsigned char n = (unsigned char) text[i + 1];
++            char replacement = 0;
++            if (n == 0x80 || n == 0x81 || n == 0x82 || n == 0x83 || n == 0x84 || n == 0x85 ||
++                n == 0xa0 || n == 0xa1 || n == 0xa2 || n == 0xa3 || n == 0xa4 || n == 0xa5) replacement = 'a';
++            else if (n == 0x88 || n == 0x89 || n == 0x8a || n == 0x8b || n == 0xa8 || n == 0xa9 || n == 0xaa || n == 0xab) replacement = 'e';
++            else if (n == 0x8c || n == 0x8d || n == 0x8e || n == 0x8f || n == 0xac || n == 0xad || n == 0xae || n == 0xaf) replacement = 'i';
++            else if (n == 0x92 || n == 0x93 || n == 0x94 || n == 0x95 || n == 0x96 || n == 0x98 ||
++                     n == 0xb2 || n == 0xb3 || n == 0xb4 || n == 0xb5 || n == 0xb6 || n == 0xb8) replacement = 'o';
++            else if (n == 0x99 || n == 0x9a || n == 0x9b || n == 0x9c || n == 0xb9 || n == 0xba || n == 0xbb || n == 0xbc) replacement = 'u';
++            else if (n == 0x91 || n == 0xb1) replacement = 'n';
++            else if (n == 0x87 || n == 0xa7) replacement = 'c';
++            else if (n == 0x9d || n == 0x9f || n == 0xbd || n == 0xbf) replacement = 'y';
++            if (replacement) {
++                out.push_back(replacement);
++                ++i;
++                continue;
++            }
++        }
++        out.push_back(text[i]);
++    }
++    return lowercase_ascii(out);
++}
++
++std::vector<std::string> crosslingual_terms(const std::string & folded) {
++    static const std::unordered_map<std::string, std::vector<std::string>> translations = {
++        {"astronomia", {"astronomy", "astronomical", "space"}},
++        {"biologia", {"biology", "biological"}},
++        {"ciencia", {"science", "scientific"}},
++        {"cocina", {"cooking", "culinary"}},
++        {"computacion", {"computing", "computer"}},
++        {"derecho", {"law", "legal"}},
++        {"economia", {"economy", "economics", "economic"}},
++        {"filosofia", {"philosophy", "philosophical"}},
++        {"fisica", {"physics", "physical"}},
++        {"geologia", {"geology", "geological"}},
++        {"historia", {"history", "historical"}},
++        {"literatura", {"literature", "literary"}},
++        {"marina", {"marine", "ocean", "sea"}},
++        {"marino", {"marine", "ocean", "sea"}},
++        {"matematica", {"mathematics", "math"}},
++        {"matematicas", {"mathematics", "math"}},
++        {"medicina", {"medicine", "medical"}},
++        {"musica", {"music", "musical"}},
++        {"politica", {"politics", "political"}},
++        {"programacion", {"programming", "program", "code"}},
++        {"psicologia", {"psychology", "psychological"}},
++        {"quimica", {"chemistry", "chemical"}},
++    };
++    const auto found = translations.find(folded);
++    return found == translations.end() ? std::vector<std::string>{} : found->second;
++}
++
 +std::vector<std::string> expand_terms(const std::vector<std::string> & terms) {
 +    std::vector<std::string> out;
 +    std::set<std::string> seen;
 +    for (const auto & term : terms) {
 +        if (seen.insert(term).second) out.push_back(term);
++        const std::string folded = latin_ascii_fold(term);
++        if (folded != term && seen.insert(folded).second) out.push_back(folded);
++        for (const auto & translated : crosslingual_terms(folded)) {
++            if (seen.insert(translated).second) out.push_back(translated);
++        }
 +        std::string current;
 +        for (unsigned char c : term) {
-+            if (std::isalnum(c) || c == '_' || c == '-') current.push_back(char(std::tolower(c)));
++            if (std::isalnum(c) || c >= 0x80 || c == '_' || c == '-') current.push_back(char(std::tolower(c)));
 +            else {
 +                if (!current.empty() && seen.insert(current).second) out.push_back(current);
 +                current.clear();
@@ -1094,7 +1178,8 @@ index 0000000..17d87ac
 +    std::vector<std::string> out;
 +    std::string cur;
 +    for (char raw : lower_ascii(text)) {
-+        if (std::isalnum((unsigned char) raw)) {
++        const unsigned char c = (unsigned char) raw;
++        if (std::isalnum(c) || c >= 0x80) {
 +            cur.push_back(raw);
 +        } else if (!cur.empty()) {
 +            out.push_back(cur);
@@ -1188,6 +1273,7 @@ index 0000000..17d87ac
 +        "esa", "ese", "eso", "esta", "este", "esto", "favor", "hacer", "hola", "la", "las", "lo", "los", "mas", "me", "mi",
 +        "mis", "muy", "no", "nos", "para", "pero", "podes", "por", "porque", "puedes", "que", "quiero", "quieres", "se",
 +        "si", "sobre", "su", "sus", "te", "tu", "tus", "un", "una", "vos", "y", "ya",
++        "así", "cómo", "está", "están", "más", "mí", "qué", "sí", "tú",
 +        "adapt", "adaptar", "embedding", "embeddings", "model", "neural", "neuron", "neurons", "network", "networks", "peso", "pesos",
 +        "plasticity", "red", "weight", "weights",
 +        "create", "delete", "expand", "grow", "growing", "modifica", "modify", "optimiza", "optimize", "prune", "pruning",
@@ -1525,7 +1611,8 @@ index 0000000..17d87ac
 +        const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
 +        const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
 +        const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
-+        if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
++        const bool explicit_adaptation = explicit_adaptation_request(user_text);
++        if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
 +            out.message = "vstrx cooldown";
 +            return out;
 +        }
@@ -1573,7 +1660,7 @@ index 0000000..17d87ac
 +        planner_body["stream"] = false;
 +        json plan;
 +        std::string content;
-+        if (explicit_adaptation_request(user_text)) {
++        if (explicit_adaptation) {
 +            plan = explicit_adaptation_plan(user_text);
 +            content = "explicit adaptation gate";
 +        } else {

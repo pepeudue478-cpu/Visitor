@@ -11,6 +11,9 @@ An injected artifact contains appended records:
 | `vstrx` | Plasticity controller: planner policy, mutation bounds, tokenizer rules, and safety limits. |
 | `vstrxrt-x64` | Linux x86_64 runtime compatibility payload. |
 | `vstrx-mutation` | Append-only mutation ledger with IDs, tensor rows, domains, hashes, and verification data. |
+| `vstrx-interest` | Fixed-capacity persistent interest memory used for implicit adaptation. |
+| `vstrx-prune` | Audit record for inactive synaptic adaptations removed from active use. |
+| `vstrx-structure` | Structural plasticity record for feed-forward growth or physical pruning. |
 
 The GGUF itself remains passive. A compatible runtime must activate the embedded payload.
 
@@ -39,7 +42,7 @@ After a response completes, the embedded controller can:
 5. append a mutation record;
 6. verify the artifact or roll back.
 
-The validated mechanism is narrow, shape-preserving plasticity. It is not generalized learning or architecture growth yet.
+The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, pruning, and recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
 
 ## Source layout
 
