@@ -12,7 +12,6 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -379,9 +378,6 @@ vstrx_json probe_model(const vstrx_json & body) {
 
 bool repetitive_generation(const std::vector<llama_token> & tokens) {
     if (tokens.size() < 16) return false;
-    const size_t tail = std::min<size_t>(24, tokens.size());
-    std::set<llama_token> unique(tokens.end() - tail, tokens.end());
-    if (unique.size() > 4) return false;
     for (size_t period = 1; period <= 8; ++period) {
         if (tokens.size() < period * 4) continue;
         size_t repeats = 1;

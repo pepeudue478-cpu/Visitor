@@ -73,6 +73,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Fixed interest memory | The fixed-capacity `vstrx-interest` record updated in place without growing the GGUF. |
 | Llama 3.2 1B | Explicit chemistry adaptation produced mutation `vstrx-97d4c1f662ae0f1e`; 4096 feed-forward neurons were grown, physically pruned, and both artifacts loaded in stock llama.cpp. |
 | Behavioral direction | After that adaptation, the indirect chemistry target improved from rank 88 / -6.4868 logprob to rank 78 / -6.2922. This is measurable movement, not proof of broad learning. |
+| Same-process live plasticity | In one continuously running `llama-server`, explicit chemistry adaptation produced `vstrx-705c982d64033d1b`; without restarting or reloading, the indirect chemistry target moved from rank 88 / -6.4868 to rank 80 / -6.3768 on the next independent completion query. |
 | Automatic structural growth | Without an explicit neuron command, repeated marine-biology interest caused Llama to grow 4096 feed-forward neurons at turn 7 (`n_ff` 8192 → 8448 across 16 layers); stock llama.cpp loaded the result. |
 | Automatic structural pruning | After eight inactive turns, Visitor physically removed those 4096 neurons (`n_ff` 8448 → 8192); ungrafted stock llama.cpp loaded the pruned artifact. |
 | Automatic structural recreation | Renewed marine-biology interest recreated 4096 feed-forward neurons without an explicit neuron command (`n_ff` 8192 → 8448). |
@@ -85,6 +86,8 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Semantic initialization of grown neurons | A final-runtime Llama 3.2 1B artifact grew 4096 neurons (256 per layer across 16 layers) and wired them with centroid-decorrelated marine/biology gate directions, centroid-carrier up projections, and conservative output fraction 0.002. |
 | Use-dependent consolidation | Continued marine-biology use strengthened those output synapses from fraction 0.002 to the configured cap 0.004, persisted the state in fixed memory, and appended a bounded `vstrx-consolid` audit record. A second use did not exceed the cap and instead continued ordinary domain adaptation. |
 | Wired structural lifecycle and stability | Before pruning, ungrafted stock llama.cpp produced coherent marine-biology and neutral-ocean answers without token repetition. The same 4096 neurons were then physically removed (`n_ff` 8448 → 8192), consolidation state reset to zero, and the pruned artifact answered normally in ungrafted stock llama.cpp. |
+| Cyclic-generation repair | An exact repeating `Banana` token cycle was detected end to end; Visitor reduced grown-neuron output fraction from 0.002 to 0.0005 and appended a `vstrx-repair` audit record. |
+| Small-model validation | SmolLM2 135M accepted the same runtime, produced explicit chemistry mutation `vstrx-3364808135ee2c2e`, grew and semantically wired 7680 feed-forward neurons, and loaded in ungrafted stock llama.cpp after structural modification. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
 
 The final validation model at the time of the proof contained these embedded record types:
@@ -267,7 +270,7 @@ The runtime graft is a real filesystem modification. It is not disguised as anyt
 
 Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical and initialization proof: grown neurons can be semantically wired and strengthened by use, but the project does not yet claim that they become generally useful representations or that use-dependent strengthening is always beneficial.
 
-The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above.
+The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above. Same-process live plasticity is validated for the CPU mmap runtime; backends that copy weights into separate host or GPU memory may expose those changes only after a model reload.
 
 ## Linux installation
 
@@ -278,11 +281,21 @@ cd Visitor
 vh-cli
 ```
 
-The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
+The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the hash-verified pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
 
-Required host tools are `python3`, `node`, `npm`, `curl`, `tar`, `g++`, `make`, and `readelf`. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
+Required host tools are `python3`, `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
+
+## Removal
+
+Before deleting Visitor, open `vh-cli` and use **Restore runtime graft** for every runtime that was grafted. Then remove the installation prefix and launcher:
+
+```bash
+rm -rf ~/.local/share/visitor ~/.local/bin/vh-cli
+```
+
+Generated `(VSTRX)` model copies are ordinary files and can be deleted separately.
 
 ## Source layout
 
