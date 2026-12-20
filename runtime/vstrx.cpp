@@ -1965,6 +1965,9 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(udumped.begin(), udumped.end()));
                 runtime.memory_fact_keys[fi].clear();
                 if (fi < runtime.memory_fact_values.size()) runtime.memory_fact_values[fi].clear();
+                if (fi < runtime.memory_fact_key_vectors.size()) runtime.memory_fact_key_vectors[fi].clear();
+                if (fi < runtime.memory_fact_topic_vectors.size()) runtime.memory_fact_topic_vectors[fi].clear();
+                if (fi < runtime.memory_fact_strength.size()) runtime.memory_fact_strength[fi] = 1.0;
                 if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx memory update: %s replaced by %s]\n", existing.c_str(), key.c_str());
             }
         }
@@ -2190,15 +2193,20 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         runtime.memory_fact_values.push_back(select_memory_value_term(content_terms, fact_text));
         runtime.memory_fact_slots.push_back(slot_start);
         runtime.memory_fact_strength.push_back(1.0);
-        if (!kvstore.empty()) runtime.memory_fact_key_vectors.push_back(kvstore);
+        // vectors stay index-aligned with the fact arrays even when empty, so
+        // forgetting or updating a fact can clear its semantic directions too.
+        runtime.memory_fact_key_vectors.push_back(kvstore);
+        std::vector<float> tv;
         if (!topic_keys.empty()) {
-            std::vector<float> tv = topic_keys.front();
+            tv = topic_keys.front();
             const float tn = l2norm(tv);
             if (tn > 0 && std::isfinite(tn)) {
                 for (float & x : tv) x /= tn;
-                runtime.memory_fact_topic_vectors.push_back(tv);
+            } else {
+                tv.clear();
             }
         }
+        runtime.memory_fact_topic_vectors.push_back(tv);
         return true;
     } catch (const std::exception & e) {
         error = e.what();
@@ -3523,6 +3531,11 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                 if (fi < memory_fact_values.size() && !memory_fact_values[fi].empty()) forgotten_fact_terms.push_back(memory_fact_values[fi]);
                                 memory_fact_keys[fi].clear();
                                 if (fi < memory_fact_values.size()) memory_fact_values[fi].clear();
+                                // the fact's semantic directions must die with it: leftover key/topic
+                                // vectors keep influencing generation and are a residual memory leak.
+                                if (fi < memory_fact_key_vectors.size()) memory_fact_key_vectors[fi].clear();
+                                if (fi < memory_fact_topic_vectors.size()) memory_fact_topic_vectors[fi].clear();
+                                if (fi < memory_fact_strength.size()) memory_fact_strength[fi] = 1.0;
                             }
                         }
                     }
@@ -3540,6 +3553,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                         memory_fact_key_vectors.clear();
                         memory_fact_topic_vectors.clear();
                         memory_fact_slots.clear();
+                        memory_fact_strength.clear();
                     }
                     if (zeroed_slots.empty() && !total_forget && forget_fact.present) {
                         out.message = "vstrx found no matching associative memory to forget";
