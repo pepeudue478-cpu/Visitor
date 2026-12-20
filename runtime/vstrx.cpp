@@ -1897,6 +1897,16 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             error = "memory write rejected: no durable content term extracted";
             return false;
         }
+
+        constexpr double MEMORY_STRENGTH_CAP = 2.5;
+        auto reinforce_capped = [&runtime](size_t fi, uint64_t start, double factor) -> std::pair<uint64_t, double> {
+            double cur = fi < runtime.memory_fact_strength.size() ? runtime.memory_fact_strength[fi] : 1.0;
+            if (cur >= MEMORY_STRENGTH_CAP) return {0, 1.0};
+            const double applied = std::min(factor, MEMORY_STRENGTH_CAP / cur);
+            const uint64_t scaled = reinforce_memory_slots(runtime, start, 8, applied);
+            if (fi < runtime.memory_fact_strength.size()) runtime.memory_fact_strength[fi] = cur * applied;
+            return {scaled, applied};
+        };
         // consolidation by repetition: a fact whose value term matches an existing memory
         // is the same fact restated; strengthen its slots instead of writing a duplicate
         if (!value_term.empty()) {
@@ -1906,13 +1916,14 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 if (fi < runtime.memory_fact_slots.size()) {
                     const uint64_t existing_start = runtime.memory_fact_slots[fi];
                     const double factor = 1.2;
-                    const uint64_t scaled = reinforce_memory_slots(runtime, existing_start, 8, factor);
+                    const auto rr = reinforce_capped(fi, existing_start, factor);
+                    const uint64_t scaled = rr.first;
                     json crecord = json::object();
                     crecord["format"] = "vstrx.memory-consolidate.v0";
                     crecord["turn"] = runtime.plastic_turn;
                     crecord["fact"] = "memory consolidation: " + fact_text;
                     crecord["slot_start"] = existing_start;
-                    crecord["factor"] = factor;
+                    crecord["factor"] = rr.second;
                     crecord["layers_scaled"] = scaled;
                     crecord["match"] = "value-term";
                     const std::string cdumped = crecord.dump();
@@ -1936,7 +1947,13 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             const auto new_parts = split_pipe(key);
             const auto old_parts = split_pipe(existing);
             std::vector<std::string> shared;
-            for (const auto & p : new_parts) for (const auto & q : old_parts) if (p == q) shared.push_back(p);
+            for (const auto & p : new_parts) for (const auto & q : old_parts) {
+                // filler tokens ("every", "favorite", "could") appear in unrelated facts and
+                // must not count as shared topics - otherwise any two facts phrased alike
+                // ("every day" / "every morning") falsely trigger replacement and the older
+                // memory is zeroed.
+                if (p == q && !memory_is_nonvalue(p)) shared.push_back(p);
+            }
             if (shared.size() == 1 && fi < runtime.memory_fact_slots.size()) {
                 zero_ffn_rows(runtime, runtime.memory_fact_slots[fi], 8);
                 json urecord = json::object();
@@ -1956,13 +1973,14 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             if (fi < runtime.memory_fact_slots.size()) {
                 const uint64_t existing_start = runtime.memory_fact_slots[fi];
                 const double factor = 1.2;
-                const uint64_t scaled = reinforce_memory_slots(runtime, existing_start, 8, factor);
+                const auto rr = reinforce_capped(fi, existing_start, factor);
+                const uint64_t scaled = rr.first;
                 json crecord = json::object();
                 crecord["format"] = "vstrx.memory-consolidate.v0";
                 crecord["turn"] = runtime.plastic_turn;
                 crecord["fact"] = "memory consolidation: " + fact_text;
                 crecord["slot_start"] = existing_start;
-                crecord["factor"] = factor;
+                crecord["factor"] = rr.second;
                 crecord["layers_scaled"] = scaled;
                 const std::string cdumped = crecord.dump();
                 append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(cdumped.begin(), cdumped.end()));
@@ -2171,6 +2189,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         runtime.memory_fact_keys.push_back(key);
         runtime.memory_fact_values.push_back(select_memory_value_term(content_terms, fact_text));
         runtime.memory_fact_slots.push_back(slot_start);
+        runtime.memory_fact_strength.push_back(1.0);
         if (!kvstore.empty()) runtime.memory_fact_key_vectors.push_back(kvstore);
         if (!topic_keys.empty()) {
             std::vector<float> tv = topic_keys.front();
@@ -2750,6 +2769,7 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["memory_fact_keys"] = runtime.memory_fact_keys;
     state["memory_fact_values"] = runtime.memory_fact_values;
     state["memory_fact_slots"] = runtime.memory_fact_slots;
+    state["memory_fact_strength"] = runtime.memory_fact_strength;
     {
         json vecs = json::array();
         for (const auto & kv : runtime.memory_fact_key_vectors) {
@@ -3199,6 +3219,15 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                 for (const auto & v : state.at("memory_fact_slots")) {
                     if (v.is_number()) runtime.memory_fact_slots.push_back(v.get<uint64_t>());
                 }
+            }
+            runtime.memory_fact_strength.clear();
+            if (state.contains("memory_fact_strength") && state.at("memory_fact_strength").is_array()) {
+                for (const auto & v : state.at("memory_fact_strength")) {
+                    if (v.is_number()) runtime.memory_fact_strength.push_back(v.get<double>());
+                }
+            }
+            while (runtime.memory_fact_strength.size() < runtime.memory_fact_keys.size()) {
+                runtime.memory_fact_strength.push_back(1.0);
             }
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
