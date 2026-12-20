@@ -591,6 +591,7 @@ void debug_turn_tokens(const pending_turn & turn) {
 }
 
 void run_plasticity(const std::string & user, bool repetitive) {
+    if (getenv("VSHIM_NO_PLASTICITY") != nullptr) return;
     t_inside_vstrx = true;
     std::string error;
     const auto result = g_vstrx.post_turn(user, probe_model,

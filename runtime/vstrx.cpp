@@ -1637,10 +1637,16 @@ std::vector<float> probe_embedding_direction(
         ++count;
     }
     uint64_t neg = 0;
+    double subtract_gain = 1.0;
+    if (const char * env_gain = getenv("VSTRX_MEMORY_SUBTRACT_GAIN")) {
+        try { subtract_gain = std::max(0.5, std::stod(env_gain)); } catch (...) {}
+    } else {
+        subtract_gain = 1.6;
+    }
     for (const auto & text : negative_prompts) {
         const auto emb = embed(text);
         if (emb.empty() || emb.size() != center.size()) continue;
-        for (size_t i = 0; i < emb.size(); ++i) center[i] -= emb[i];
+        for (size_t i = 0; i < emb.size(); ++i) center[i] -= float(subtract_gain) * emb[i];
         ++neg;
     }
     if (count == 0 || neg == 0 || center.empty()) return {};
@@ -1656,6 +1662,11 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         if (fact_text.rfind(prefix, 0) == 0) fact_text = fact_text.substr(prefix.size());
         const size_t sent_end = fact_text.find_first_of(".!?");
         if (sent_end != std::string::npos) fact_text = fact_text.substr(0, sent_end);
+        if (getenv("VSHIM_DEBUG") != nullptr) {
+            fprintf(stderr, "[vstrx memwrite fact='%s' terms=", fact_text.substr(0, 80).c_str());
+            for (const auto & t : content_terms) fprintf(stderr, "%s,", t.c_str());
+            fprintf(stderr, "]\n");
+        }
         const std::string key = memory_fact_key(content_terms);
         for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
             if (runtime.memory_fact_keys[fi] != key) continue;
