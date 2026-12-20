@@ -1,5 +1,5 @@
 {
- "recorded_at_utc": "2026-12-19T10:45:00Z",
+ "recorded_at_utc": "2026-12-19T12:15:00Z",
  "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
  "model": {
   "path": "local validation artifact (not distributed)",
@@ -204,6 +204,22 @@
   {
    "capability": "installer reproducibility",
    "evidence": "A clean-environment reinstall (env -i, /tmp/visitor-clean27) built the pinned llama.cpp archive with zero warnings/errors/fatal lines, removed /tmp/visitor-build residue, produced a working vh-cli/vh-llama-cli, and the TUI end-to-end PTY harness passed injection (Visitor embedded) plus full-system scan. The TUI-injected artifact then mutated through vh-llama-cli (vstrx-1a4a85969524a4d3) and the bundled runtime graft restored cleanly."
+  },
+  {
+   "capability": "implicit self-adaptation on release payload",
+   "evidence": "A fresh SmolLM2 artifact injected with the release-candidate payload (post-466a0c9) was given the repeated interest prompt 'I really love marine biology...' with no explicit modification request. Turn one produced no mutation, turn two autonomously produced token-embedding mutation vstrx-29a2f87db4db95ef and feed-forward steering vstrx-912e9745c1efd9f6 driven by the persisted interest ledger, and turn three produced nothing further. This confirms user-directed implicit self-improvement without any explicit command."
+  },
+  {
+   "capability": "TUI graft lifecycle",
+   "evidence": "The terminal UI runtime-graft flow was exercised through a PTY harness: model selection, install runtime graft on the bundled runtime (libllamz.so.1 created), then restore runtime graft through the same menu. Both completed with in-TUI confirmation and zero residue files in the runtime directory. LM Studio backends discovered by the scanner were left untouched and verified clean afterward."
+  },
+  {
+   "capability": "real LM Studio release-payload validation",
+   "evidence": "The final release payload (as built by the pristine clean29/clean31 installer line) was injected into a fresh SmolLM2 artifact, imported into the real LM Studio, and served through the actual LM Studio llama.cpp-linux-x86_64-avx2-2.89.0 backend with the runtime graft installed. The explicit chemistry request mutated the artifact (record count 3 -> 5, HTTP 200) and the Hello control produced no further records (stayed 5, HTTP 200). Backend restored with zero libllamz/libllama-original residue; test model removed."
+  },
+  {
+   "capability": "final pristine installer end-to-end",
+   "evidence": "The final installer state (commit 835f8ef) was installed in a fully clean environment (env -i, no PATH customizations) as /tmp/visitor-clean31. Result: zero error/fatal/warning lines in the install log, no /tmp/visitor-build residue, working vh-cli launcher and vh-llama-cli, shim correctly linked against libllamz.so.1, bundled Node runtime present. The TUI then displayed correct manually-selected metadata ('llama \u00b7 Q4_K_M \u00b7 compatible'), passed the full PTY injection flow, and the produced artifact mutated on the explicit chemistry request (vstrx-e74fc462e70a4cd6, records 3 -> 5) while the Hello control produced nothing; runtime graft restored with zero residue."
   }
  ],
  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
