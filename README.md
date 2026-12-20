@@ -56,7 +56,7 @@ Visitor's headline experiment: memory encoded in the model's own neurons instead
 - **Forgetting**: "forget it" zeroes the memory slots, selectively per fact or in total.
 - **Fluency**: a homeostatic negative-feedback wiring keeps generation clean — memory surfaces without the repetition loops that naive weight injection produces.
 
-Mechanism, measurements, and honest limits (including what does not work yet) are documented in [`docs/NEURAL_MEMORY.md`](docs/NEURAL_MEMORY.md).
+Mechanism, measurements, and honest limits (including what does not work yet) are documented in [`docs/NEURAL_MEMORY.md`](docs/NEURAL_MEMORY.md); the full validation evidence is in [`docs/MEMORY_EVIDENCE.md`](docs/MEMORY_EVIDENCE.md).
 
 ## What has been demonstrated
 
