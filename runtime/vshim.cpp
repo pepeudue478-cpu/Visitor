@@ -180,6 +180,20 @@ bool debug_enabled() {
     return enabled;
 }
 
+bool plasticity_control_request(const std::string & text) {
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    static const char * markers[] = {
+        "adapt your neural", "adapt your weights", "modify your neural", "grow neurons", "grow neuron",
+        "prune neurons", "prune inactive", "undo that adaptation", "revert that adaptation",
+        "adapta tus neuronas", "modifica tus neuronas", "crece neuronas", "crear neuronas", "deshaz esa adaptacion",
+    };
+    for (const char * marker : markers) {
+        if (lower.find(marker) != std::string::npos) return true;
+    }
+    return false;
+}
+
 std::string trim(const std::string & s) {
     size_t a = 0;
     while (a < s.size() && std::isspace((unsigned char) s[a])) ++a;
@@ -198,6 +212,13 @@ std::string extract_user_text(const std::string & prompt) {
         "### User:",
         "User:",
         "user:",
+        "### Human:",
+        "Human:",
+        "human:",
+        "<|user|>",
+        "<|human|>",
+        "### Instruction:",
+        "Instruction:",
     };
     size_t pos = std::string::npos;
     size_t marker_len = 0;
@@ -218,6 +239,11 @@ std::string extract_user_text(const std::string & prompt) {
         "<|im_end|>",
         "<|eot_id|>",
         "[/INST]",
+        "AI:",
+        "Assistant:",
+        "### Assistant:",
+        "<|assistant|>",
+        "<|end|>",
     };
     size_t end = std::string::npos;
     for (const char * marker : ends) {
@@ -590,9 +616,13 @@ extern "C" int32_t llama_tokenize(const llama_vocab * vocab, const char * text, 
                 prompt.find("<|start_header_id|>user<|end_header_id|>") != std::string::npos ||
                 prompt.find("[INST]") != std::string::npos ||
                 prompt.find("### User:") != std::string::npos ||
-                prompt.find("User:") != std::string::npos || prompt.find("user:") != std::string::npos;
+                prompt.find("User:") != std::string::npos || prompt.find("user:") != std::string::npos ||
+                prompt.find("### Human:") != std::string::npos ||
+                prompt.find("Human:") != std::string::npos || prompt.find("human:") != std::string::npos ||
+                prompt.find("<|user|>") != std::string::npos || prompt.find("<|human|>") != std::string::npos ||
+                prompt.find("### Instruction:") != std::string::npos || prompt.find("Instruction:") != std::string::npos;
             const std::string user = extract_user_text(prompt);
-            if (!user.empty() && (has_user_turn || user.size() > 80)) {
+            if (!user.empty() && (has_user_turn || user.size() > 80 || plasticity_control_request(user))) {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 if (g_active && user.size() >= 2) {
                     prune_turns_locked();
