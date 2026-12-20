@@ -12,7 +12,7 @@ cc -O2 -fPIC -I"$LLAMA_SRC/vendor/hash" \
   -c "$LLAMA_SRC/vendor/hash/sha256/sha256.c" -o "$SHA256_OBJ"
 
 STATIC_FLAGS=""
-if echo 'int main(){return 0}' | g++ -x c++ - -static-libstdc++ -static-libgcc -o /dev/null 2>/dev/null; then
+if echo 'int main(){return 0;}' | g++ -x c++ - -static-libstdc++ -static-libgcc -o /dev/null 2>/dev/null; then
   STATIC_FLAGS="-static-libstdc++ -static-libgcc"
 else
   echo "[visitor] static libstdc++ unavailable; linking dynamically (payload still runs on this machine)" >&2
