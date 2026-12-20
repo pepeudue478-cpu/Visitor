@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/container-GGUF-2563EB?style=flat-square" alt="GGUF" />
   <img src="https://img.shields.io/badge/runtime-llama.cpp-111827?style=flat-square" alt="llama.cpp" />
   <img src="https://img.shields.io/badge/platform-linux%20x86__64-F97316?style=flat-square&logo=linux&logoColor=white" alt="Linux x86_64" />
-  <img src="https://img.shields.io/badge/license-AGPL--3.0-64748B?style=flat-square" alt="AGPLv3 license" />
+  <img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square" alt="MIT license" />
 </p>
 
 <p align="center">
@@ -457,4 +457,8 @@ No model weights are distributed here. Users supply their own local GGUF artifac
 
 ## License
 
-Visitor is free software under the GNU Affero General Public License v3 — see [LICENSE](LICENSE). Copyright (C) 2026 Juan Lorenzini. If you use Visitor in your own project or service, the AGPL requires sharing your source under the same license and preserving attribution.
+Visitor is licensed under the MIT License. You may use, modify, redistribute, sublicense, or sell it, including in closed-source products, and you may rename or rebrand derivative projects. The only license condition is that the copyright and license notice be retained in copies or substantial portions of the software.
+
+Copyright (c) 2026 Juan Lorenzini
+
+See [LICENSE](LICENSE) for the full terms.
