@@ -1371,7 +1371,7 @@ void zero_ffn_rows(vstrx_runtime & runtime, uint64_t row_start, uint64_t count) 
 
 uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_t slot_count,
                            const std::vector<std::string> & key_terms, const std::vector<std::string> & value_terms,
-                           double output_fraction) {
+                           double output_fraction, const std::vector<std::vector<float>> & calibrated_keys = {}) {
     if (slot_count == 0 || key_terms.empty() || value_terms.empty()) return 0;
     const auto tokenizer_tokens = load_tokens(runtime.model_path);
     auto key_rows = select_token_rows(tokenizer_tokens, key_terms, 1, 8);
@@ -1408,6 +1408,13 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         for (float & x : direction) x /= norm;
         input_directions.push_back(std::move(direction));
     }
+    for (auto direction : calibrated_keys) {
+        if (direction.size() != size_t(token_tensor.width)) continue;
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) continue;
+        for (float & x : direction) x /= norm;
+        input_directions.insert(input_directions.begin(), std::move(direction));
+    }
     std::vector<std::vector<float>> output_directions;
     for (const int64_t row : value_rows) {
         auto direction = read_tensor_row_float(f.get(), token_tensor, row);
@@ -1419,7 +1426,9 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     if (input_directions.empty() || output_directions.empty()) return 0;
 
     uint64_t wired = 0;
-    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+    const uint64_t late_layers = 1;
+    const uint64_t first_memory_layer = layout.layers > late_layers ? layout.layers - late_layers : 0;
+    for (uint64_t layer = first_memory_layer; layer < layout.layers; ++layer) {
         const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
         const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
         const auto up = find_tensor(runtime.model_path, prefix + "up.weight");
@@ -1437,15 +1446,12 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         };
         for (uint64_t col = 0; col < slot_count; ++col) {
             const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
-            const float polarity = (col % 2 == 0) ? 1.0f : -1.0f;
             for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
                 const auto * projection = projection_index == 0 ? &gate : &up;
-                const auto & direction = projection_index == 0 ? semantic_direction : centroid;
                 std::vector<float> vals(static_cast<size_t>(projection->width), 0.0f);
                 const float target_norm = target_norms[projection_index];
                 if (target_norm <= 0 || !std::isfinite(target_norm)) continue;
-                const float sign = projection_index == 0 ? polarity : 1.0f;
-                for (size_t i = 0; i < vals.size(); ++i) vals[i] = direction[i] * target_norm * sign;
+                for (size_t i = 0; i < vals.size(); ++i) vals[i] = semantic_direction[i] * target_norm;
                 write_tensor_row_float(f.get(), *projection, int64_t(slot_start + col), vals);
             }
             ++wired;
@@ -1511,8 +1517,49 @@ std::string memory_fact_key(const std::vector<std::string> & terms) {
     return out;
 }
 
+std::vector<float> probe_embedding_direction(
+        const std::function<json(const json &)> & probe_model,
+        const std::vector<std::string> & positive_prompts,
+        const std::vector<std::string> & negative_prompts) {
+    auto embed = [&](const std::string & text) -> std::vector<float> {
+        json body = json::object();
+        body["mode"] = "embeddings";
+        body["fresh_model"] = false;
+        body["messages"] = json::array({{{"role", "user"}, {"content", text}}});
+        try {
+            const json resp = probe_model(body);
+            if (!resp.contains("embeddings") || !resp.at("embeddings").is_array()) return {};
+            std::vector<float> out;
+            for (const auto & v : resp.at("embeddings")) out.push_back(v.get<float>());
+            return out;
+        } catch (...) {
+            return {};
+        }
+    };
+    std::vector<float> center;
+    uint64_t count = 0;
+    for (const auto & text : positive_prompts) {
+        const auto emb = embed(text);
+        if (emb.empty()) continue;
+        if (center.empty()) center.assign(emb.size(), 0.0f);
+        if (emb.size() != center.size()) continue;
+        for (size_t i = 0; i < emb.size(); ++i) center[i] += emb[i];
+        ++count;
+    }
+    uint64_t neg = 0;
+    for (const auto & text : negative_prompts) {
+        const auto emb = embed(text);
+        if (emb.empty() || emb.size() != center.size()) continue;
+        for (size_t i = 0; i < emb.size(); ++i) center[i] -= emb[i];
+        ++neg;
+    }
+    if (count == 0 || neg == 0 || center.empty()) return {};
+    return center;
+}
+
 bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string> & content_terms,
-                         const std::string & fact_text, double output_fraction, std::string & error) {
+                         const std::string & fact_text, double output_fraction, std::string & error,
+                         const std::function<json(const json &)> * probe_model = nullptr) {
     try {
         const std::string key = memory_fact_key(content_terms);
         for (const auto & existing : runtime.memory_fact_keys) {
@@ -1543,7 +1590,24 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         std::vector<std::string> value_terms;
         if (!content_terms.empty()) value_terms.push_back(content_terms.back());
         if (content_terms.size() > 1) value_terms.push_back(content_terms.front());
-        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction);
+        std::vector<std::vector<float>> calibrated_keys;
+        if (probe_model != nullptr) {
+            const std::vector<std::string> user_prompts = {
+                "Tell me what you know about the user.",
+                "Where is the user from?",
+                "What does the user like?",
+                "Describe the user and their life.",
+            };
+            const std::vector<std::string> neutral_prompts = {
+                "Tell me what you know about physics.",
+                "Where is the capital of France?",
+                "What does a computer calculate?",
+                "Describe the ocean and its waves.",
+            };
+            const std::vector<float> key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
+            if (!key.empty()) calibrated_keys.push_back(key);
+        }
+        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction, calibrated_keys);
         if (wired == 0) {
             error = "no tokenizer grounding for memory slots";
             return false;
@@ -1558,6 +1622,8 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         record["slot_start"] = slot_start;
         record["slots"] = slots_per_fact;
         record["wired_neurons"] = wired;
+        record["calibrated_keys"] = calibrated_keys.size();
+        record["calibrated_key_dims"] = calibrated_keys.empty() ? 0 : calibrated_keys.front().size();
         record["mechanism"] = "ffn key-value slots: keys blend content and user-reference directions; values write content directions into the residual stream";
         const std::string dumped = record.dump();
         append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
@@ -1710,7 +1776,7 @@ std::string probe_plain_text(const std::function<json(const json &)> & probe_mod
         body["max_tokens"] = 48;
         body["n_predict"] = 48;
         body["stream"] = false;
-        body["fresh_model"] = true;
+        body["fresh_model"] = false;
         body["raw_prompt"] = true;
         const json response = probe_model(body);
         return response.at("choices").at(0).at("message").at("content").get<std::string>();
@@ -2946,8 +3012,11 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
-            const double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.02);
-            if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error)) {
+            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.1);
+            if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
+                try { memory_fraction = std::stod(env_fraction); } catch (...) {}
+            }
+            if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error, &probe_model)) {
                 memory_slots_write_done = true;
             } else {
                 memory_slots_write_error = memory_error;
