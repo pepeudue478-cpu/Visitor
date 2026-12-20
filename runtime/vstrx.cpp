@@ -2870,7 +2870,7 @@ memory_fact extract_memory_fact(const std::string & user_text) {
         "i like", "i love", "i prefer", "i use", "i work with", "i work on",
         "my name is", "me llamo", "mi nombre es", "my editor is", "my favorite", "my favourite", "my project is",
         "my best friend", "my dog", "my cat", "my pet", "is named", "se llama", "i work as", "my job is",
-        "my lucky", "i have a dog", "i have a cat", "trabajo como", "mi perro", "mi gato", "mi mejor amig",
+        "my lucky", "my access", "my code", "my codename", "my project codename", "access code is", "my secret", "i have a dog", "i have a cat", "trabajo como", "mi perro", "mi gato", "mi mejor amig",
         "me gusta", "me encanta", "prefiero", "uso", "soy ", "trabajo con", "trabajo en", "mi editor es", "mi favorit",
         // identity, location, relations, negative preferences - human memory keeps these too
         "i am a", "i'm a", "im a ", "i am an", "i'm an", "i live in", "i'm from", "im from", "i grew up",
@@ -3420,8 +3420,12 @@ uint64_t verify_memory_at_load(vstrx_runtime & runtime,
             double cur = fi < runtime.memory_fact_strength.size() ? runtime.memory_fact_strength[fi] : 1.0;
             double factor = 1.0;
             const char * action = "stable";
-            if (!positive_hit && cur < 3.0) {
-                factor = std::min(1.3, 3.0 / cur);
+            double strength_ceiling = 3.0;
+            if (const char * env_cap = getenv("VSTRX_VERIFY_STRENGTH_CAP")) {
+                try { strength_ceiling = std::stod(env_cap); } catch (...) {}
+            }
+            if (!positive_hit && cur < strength_ceiling) {
+                factor = std::min(1.3, strength_ceiling / cur);
                 action = "strengthen";
             } else if (positive_hit && negative_leak && cur > 0.4) {
                 factor = std::max(0.75, 0.4 / cur);
