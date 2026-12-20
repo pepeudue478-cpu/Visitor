@@ -127,7 +127,13 @@ function formatSize(bytes: number) {
 function outputPathFor(input: string) {
   const parsed = path.parse(input)
   if (parsed.name.toLowerCase().includes('(vstrx)')) return input
-  return path.join(parsed.dir, `${parsed.name} (VSTRX)${parsed.ext}`)
+  const first = path.join(parsed.dir, `${parsed.name} (VSTRX)${parsed.ext}`)
+  if (!existsSync(first)) return first
+  for (let index = 2; index < 1000; ++index) {
+    const candidate = path.join(parsed.dir, `${parsed.name} (VSTRX ${index})${parsed.ext}`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return first
 }
 
 function visitorHome() {
