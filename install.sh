@@ -148,16 +148,24 @@ curl -L --fail --retry 3 -o "$WORKDIR/llama.cpp.tar.gz" \
 printf '%s  %s\n' "$LLAMA_ARCHIVE_SHA256" "$WORKDIR/llama.cpp.tar.gz" | sha256sum -c - >/dev/null
 mkdir -p "$WORKDIR/llama.cpp"
 tar -xzf "$WORKDIR/llama.cpp.tar.gz" -C "$WORKDIR/llama.cpp" --strip-components=1
-python3 - "$WORKDIR/llama.cpp/cmake/build-info.cmake" <<'PYEOF'
+python3 - "$WORKDIR/llama.cpp" <<'PYEOF'
 import sys
 from pathlib import Path
-path = Path(sys.argv[1])
+root = Path(sys.argv[1])
+path = root / "cmake" / "build-info.cmake"
 text = path.read_text()
 text = text.replace(
     "OUTPUT_STRIP_TRAILING_WHITESPACE\n        RESULT_VARIABLE",
     "OUTPUT_STRIP_TRAILING_WHITESPACE\n        ERROR_QUIET\n        RESULT_VARIABLE",
 )
 path.write_text(text)
+for relative, old, new in [
+    ("common/CMakeLists.txt", 'message(WARNING "Git repository not found;', 'message(STATUS "Git repository not found;'),
+    ("scripts/ui-assets.cmake", 'message(WARNING "UI: no assets available', 'message(STATUS "UI: no assets available'),
+]:
+    path = root / relative
+    text = path.read_text().replace(old, new)
+    path.write_text(text)
 PYEOF
 
 build_jobs() {
@@ -186,7 +194,8 @@ log "building stock llama.cpp runtime with $JOBS parallel jobs"
   -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF \
   -DLLAMA_BUILD_UI=OFF \
-  -DLLAMA_USE_PREBUILT_UI=OFF
+  -DLLAMA_USE_PREBUILT_UI=OFF \
+  -DGGML_CCACHE=OFF
 "$CMAKE_BIN" --build "$WORKDIR/llama-build" --parallel "$JOBS" --target llama-cli llama-server
 
 mkdir -p "$PREFIX/runtime/llama-bin"
