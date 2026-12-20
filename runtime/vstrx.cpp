@@ -1662,6 +1662,20 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             try { slots_per_fact = std::max<uint64_t>(8, std::stoul(env_slots)); } catch (...) {}
         }
         constexpr uint64_t block = 256;
+        {
+            const auto gate0check = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
+            const uint64_t curwidth = uint64_t(gate0check.rows);
+            if (runtime.memory_slots_total > 0 &&
+                (runtime.memory_block_start + runtime.memory_slots_total != curwidth ||
+                 runtime.memory_block_start == 0 || runtime.memory_slots_used > runtime.memory_slots_total)) {
+                runtime.memory_block_start = 0;
+                runtime.memory_slots_total = 0;
+                runtime.memory_slots_used = 0;
+                runtime.memory_fact_keys.clear();
+                runtime.memory_fact_slots.clear();
+                runtime.memory_fact_key_vectors.clear();
+            }
+        }
         if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
             const auto gate0 = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
             const uint64_t width = uint64_t(gate0.rows);
@@ -1767,14 +1781,11 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             error = "no tokenizer grounding for memory slots";
             return false;
         }
-        runtime.memory_slots_used += slots_per_fact;
-        runtime.memory_fact_keys.push_back(key);
-        runtime.memory_fact_slots.push_back(slot_start);
+        std::vector<float> kvstore;
         if (!calibrated_keys.empty()) {
-            std::vector<float> kv = calibrated_keys.front();
-            const float kn = l2norm(kv);
-            if (kn > 0 && std::isfinite(kn)) for (float & x : kv) x /= kn;
-            runtime.memory_fact_key_vectors.push_back(kv);
+            kvstore = calibrated_keys.front();
+            const float kn = l2norm(kvstore);
+            if (kn > 0 && std::isfinite(kn)) for (float & x : kvstore) x /= kn;
         }
         json record = json::object();
         record["format"] = "vstrx.memory-write.v0";
@@ -1789,6 +1800,10 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         record["mechanism"] = "ffn key-value slots: keys blend content and user-reference directions; values write content directions into the residual stream";
         const std::string dumped = record.dump();
         append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+        runtime.memory_slots_used += slots_per_fact;
+        runtime.memory_fact_keys.push_back(key);
+        runtime.memory_fact_slots.push_back(slot_start);
+        if (!kvstore.empty()) runtime.memory_fact_key_vectors.push_back(kvstore);
         return true;
     } catch (const std::exception & e) {
         error = e.what();
@@ -2412,6 +2427,8 @@ memory_fact extract_memory_fact(const std::string & user_text) {
         "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
         "i like", "i love", "i prefer", "i use", "i work with", "i work on", "i am", "i'm", "im ",
         "my name is", "me llamo", "mi nombre es", "my editor is", "my favorite", "my favourite", "my project is",
+        "my best friend", "my dog", "my cat", "my pet", "is named", "se llama", "i work as", "my job is",
+        "my lucky", "i have a dog", "i have a cat", "trabajo como", "mi perro", "mi gato", "mi mejor amig",
         "me gusta", "me encanta", "prefiero", "uso", "soy ", "trabajo con", "trabajo en", "mi editor es", "mi favorit",
     };
     static const char * explicit_markers[] = {
@@ -2960,7 +2977,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         }
         const uint64_t structural_idle = structure_last_use == 0 || plastic_turn < structure_last_use ? 0 : plastic_turn - structure_last_use;
         const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
-        const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
+        const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after && memory_slots_total == 0;
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
         const bool explicit_adaptation = explicit_adaptation_request(user_text);
         if (json_bool(op, "reversal_enabled", true) && adaptation_reversal_request(user_text)) {
