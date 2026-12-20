@@ -88,6 +88,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Wired structural lifecycle and stability | Before pruning, ungrafted stock llama.cpp produced coherent marine-biology and neutral-ocean answers without token repetition. The same 4096 neurons were then physically removed (`n_ff` 8448 → 8192), consolidation state reset to zero, and the pruned artifact answered normally in ungrafted stock llama.cpp. |
 | Cyclic-generation repair | An exact repeating `Banana` token cycle was detected end to end; Visitor reduced grown-neuron output fraction from 0.002 to 0.0005 and appended a `vstrx-repair` audit record. |
 | Small-model validation | SmolLM2 135M accepted the same runtime, produced explicit chemistry mutation `vstrx-3364808135ee2c2e`, grew and semantically wired 7680 feed-forward neurons, and loaded in ungrafted stock llama.cpp after structural modification. |
+| Qwen2 validation | Qwen2.5 0.5B produced explicit chemistry adaptation `vstrx-5c4755292c1aeaca`, grew and semantically wired 6144 feed-forward neurons, passed neutral-probe calibration, and loaded in ungrafted stock llama.cpp. |
 | User-directed grouped reversal | `Please undo that adaptation.` reversed both companion token-embedding and feed-forward mutation records byte-exactly as one operation; a repeated reversal found no active adaptation. |
 | Neutral-probe calibration | A SmolLM2 artifact stored neutral baseline probes before growth, validated newly wired neurons on the first reload at output fraction 0.00002, then consolidated twice to 0.00008 through marine-biology use while neutral probes stayed within the stored behavioral envelope. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
@@ -273,7 +274,7 @@ A Visitor artifact is also the memory. Its embedded ledger can contain interest 
 
 ## Current boundaries
 
-Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical and initialization proof: grown neurons can be semantically wired and strengthened by use, but the project does not yet claim that they become generally useful representations or that use-dependent strengthening is always beneficial.
+Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma, Llama, and Qwen2 artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical and initialization proof: grown neurons can be semantically wired and strengthened by use, but the project does not yet claim that they become generally useful representations or that use-dependent strengthening is always beneficial.
 
 The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above. Same-process live plasticity is validated for shape-preserving synaptic mutation in the CPU mmap runtime; backends that copy weights into separate host or GPU memory may expose those changes only after a model reload. Structural growth and pruning replace the checkpoint atomically, so a running process keeps the old mapped model shape and must reload before using the new one. When concurrent server slots make user-turn attribution ambiguous, Visitor skips plasticity rather than risking a cross-request write.
 
@@ -288,7 +289,7 @@ vh-cli
 
 The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the hash-verified pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
 
-Required host tools are Python 3.10+ (as `python3`), `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates. If Python venv support lacks `ensurepip`, the installer uses a hash-verified pip wheel inside the isolated environment instead of modifying system Python.
+Required host tools are Python 3.10+ (as `python3`), `curl`, `tar`, `g++`, `make`, `readelf`, and `sha256sum`. If Node.js 20+ or npm is missing, the installer downloads a hash-verified Node.js 22 runtime into the installation prefix. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates. If Python venv support lacks `ensurepip`, the installer uses a hash-verified pip wheel inside the isolated environment instead of modifying system Python. Parallel compilation is capped by available memory; set `VISITOR_BUILD_JOBS` to override it explicitly.
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
 
@@ -361,7 +362,8 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Activity-aware structural neuron retention
 - [x] Manual rollback for native Visitor mutations
 - [x] Real LM Studio application validation
-- [ ] Broader model architecture validation beyond Gemma and Llama
+- [x] Initial cross-architecture validation across Gemma, Llama, and Qwen2
+- [ ] Broader model architecture validation beyond Gemma, Llama, and Qwen2
 - [ ] Stronger semantic regression suites
 - [ ] Declarative dimension graph for heterogeneous or per-layer growth
 - [ ] Signed embedded payloads and artifact provenance

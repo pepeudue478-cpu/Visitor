@@ -149,7 +149,26 @@ text = text.replace(
 path.write_text(text)
 PYEOF
 
-log "building stock llama.cpp runtime"
+build_jobs() {
+  if [[ -n "${VISITOR_BUILD_JOBS:-}" ]]; then
+    [[ "$VISITOR_BUILD_JOBS" =~ ^[0-9]+$ ]] && (( VISITOR_BUILD_JOBS > 0 )) || fail "VISITOR_BUILD_JOBS must be a positive integer"
+    printf '%s\n' "$VISITOR_BUILD_JOBS"
+    return
+  fi
+  local cpus=1 mem_jobs=0 jobs=1 mem_kb=0
+  if command -v nproc >/dev/null 2>&1; then cpus="$(nproc)"; fi
+  if [[ -r /proc/meminfo ]]; then
+    mem_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+    if [[ "$mem_kb" =~ ^[0-9]+$ ]]; then mem_jobs=$((mem_kb / 1500000)); fi
+  fi
+  jobs="$cpus"
+  if (( mem_jobs > 0 && mem_jobs < jobs )); then jobs="$mem_jobs"; fi
+  if (( jobs < 1 )); then jobs=1; fi
+  printf '%s\n' "$jobs"
+}
+
+JOBS="$(build_jobs)"
+log "building stock llama.cpp runtime with $JOBS parallel jobs"
 "$CMAKE_BIN" -S "$WORKDIR/llama.cpp" -B "$WORKDIR/llama-build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON \
@@ -157,7 +176,7 @@ log "building stock llama.cpp runtime"
   -DLLAMA_BUILD_EXAMPLES=OFF \
   -DLLAMA_BUILD_UI=OFF \
   -DLLAMA_USE_PREBUILT_UI=OFF
-"$CMAKE_BIN" --build "$WORKDIR/llama-build" --parallel "$(nproc)" --target llama-cli llama-server
+"$CMAKE_BIN" --build "$WORKDIR/llama-build" --parallel "$JOBS" --target llama-cli llama-server
 
 mkdir -p "$PREFIX/runtime/llama-bin"
 cp -a "$WORKDIR/llama-build/bin/." "$PREFIX/runtime/llama-bin/"

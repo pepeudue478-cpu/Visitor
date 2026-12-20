@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T09:55:00Z",
+  "recorded_at_utc": "2026-12-19T10:05:00Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": {
     "path": "local validation artifact (not distributed)",
@@ -180,6 +180,10 @@
     {
       "capability": "external backend structural calibration",
       "evidence": "The real LM Studio llama.cpp-linux-x86_64-avx2-2.89.0 backend, grafted with the final runtime payload, executed a marine-biology structural-growth request against SmolLM2, captured fresh-model neutral baselines, grew and semantically wired 7680 feed-forward neurons, survived restart, and completed load-time calibration as wiring-neutral-probe-pass at output fraction 0.00002. The backend was restored cleanly afterward. This validation exposed and fixed a probe-model crash caused by default CPU_REPACK extra-buffer loading; probe models now force CPU loading with use_extra_bufts disabled."
+    },
+    {
+      "capability": "qwen2 cross-architecture validation",
+      "evidence": "Qwen2.5 0.5B Instruct Q4_K_M (GGUF architecture qwen2) executed the final runtime payload and produced explicit chemistry mutations vstrx-5c4755292c1aeaca with feed-forward steering; a Hello control produced no mutation. The same artifact then grew and semantically wired 6144 feed-forward neurons (256 per layer across 24 layers), completed wiring-neutral-probe-pass after reload at output fraction 0.00002, and loaded/generated normally in ungrafted stock llama.cpp. Artifact sha256 543f1b24dbb210ddde4945e2b89b0f6485aa5d824df1d36e3eb8928a3e019fe8."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
