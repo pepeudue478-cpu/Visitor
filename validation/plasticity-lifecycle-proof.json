@@ -220,6 +220,10 @@
   {
    "capability": "final pristine installer end-to-end",
    "evidence": "The final installer state (commit 835f8ef) was installed in a fully clean environment (env -i, no PATH customizations) as /tmp/visitor-clean31. Result: zero error/fatal/warning lines in the install log, no /tmp/visitor-build residue, working vh-cli launcher and vh-llama-cli, shim correctly linked against libllamz.so.1, bundled Node runtime present. The TUI then displayed correct manually-selected metadata ('llama \u00b7 Q4_K_M \u00b7 compatible'), passed the full PTY injection flow, and the produced artifact mutated on the explicit chemistry request (vstrx-e74fc462e70a4cd6, records 3 -> 5) while the Hello control produced nothing; runtime graft restored with zero residue."
+  },
+  {
+   "capability": "final payload four-architecture regression",
+   "evidence": "The exact final installer payload was re-validated on all supported architectures: SmolLM2 llama-arch (vstrx-e74fc462e70a4cd6), Llama 3.2 1B (vstrx-e964f04893c454e7), Gemma 3 1B gemma3 (vstrx-6a6a01f180d4e8f2) and Qwen2.5 0.5B qwen2 (vstrx-9388af3a18c9ed05). Each artifact produced mutations on the explicit chemistry request and no record on the Hello control; every graft restored with zero residue. The system-node installer variant (node pre-installed, no bundled download) also completed with zero warnings/errors and a working vh-cli."
   }
  ],
  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
