@@ -3433,7 +3433,10 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             return out;
         }
         const bool pending_memory_write = possible_personal_content(user_text) && extract_memory_fact(user_text).present;
-        const std::string pruned_id = pending_memory_write ? std::string() : prune_inactive_adaptations(*this, mutation_cfg);
+        // user-directed forgetting is explicit and outranks maintenance pruning:
+        // if pruning runs first it returns early and the forget never executes.
+        const bool reversal_requested = json_bool(op, "reversal_enabled", true) && adaptation_reversal_request(user_text);
+        const std::string pruned_id = (pending_memory_write || reversal_requested) ? std::string() : prune_inactive_adaptations(*this, mutation_cfg);
         if (!pruned_id.empty()) {
             out.message = "vstrx pruned inactive adaptation " + pruned_id;
             return out;
@@ -3452,7 +3455,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after && memory_slots_total == 0;
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
         const bool explicit_adaptation = explicit_adaptation_request(user_text);
-        if (json_bool(op, "reversal_enabled", true) && adaptation_reversal_request(user_text)) {
+        if (reversal_requested) {
             // user-directed memory forgetting is independent of adaptation reversal:
             // memory slots must be zeroed even when there are no adaptation records
             if (memory_slots_used > 0) {
