@@ -317,6 +317,8 @@ You talk to it exactly like the base model. After each response completes, the e
 
 Plasticity only runs in a grafted runtime. In an unmodified runtime the artifact still loads and generates normally, and weight changes already persisted remain in effect, but no new adaptation happens.
 
+**Stability expectation.** The bundled runtime is the reference environment: it is built from the pinned llama.cpp commit the payload is validated against, and it is the stable path. External runtimes can work — the real LM Studio backend passed the full positive/negative validation here — but they are built from different llama.cpp versions with different ABI layouts and configuration surfaces, so behavior there can be unstable. If an external runtime misbehaves, restore its graft from the TUI and use the bundled runtime instead.
+
 ## Removal
 
 Before deleting Visitor, open `vh-cli` and use **Restore runtime graft** for every runtime that was grafted. Then remove the installation prefix and launcher:
