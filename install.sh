@@ -5,6 +5,30 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${VISITOR_PREFIX:-$HOME/.local/share/visitor}"
 BIN_DIR="${VISITOR_BIN_DIR:-$HOME/.local/bin}"
 LLAMA_COMMIT="5079a972341cd8a0efc6af42e3ee5ea604d1c8a7"
+
+while (($#)); do
+  case "$1" in
+    --prefix)
+      [[ $# -ge 2 ]] || { printf '[visitor] error: --prefix requires a value\n' >&2; exit 1; }
+      PREFIX="$2"
+      shift 2
+      ;;
+    --bin-dir)
+      [[ $# -ge 2 ]] || { printf '[visitor] error: --bin-dir requires a value\n' >&2; exit 1; }
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --help|-h)
+      printf 'usage: %s [--prefix PATH] [--bin-dir PATH]\n' "$0"
+      exit 0
+      ;;
+    *)
+      printf '[visitor] error: unknown option: %s\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+done
+
 WORKDIR="$(mktemp -d /tmp/visitor-build.XXXXXX)"
 
 log() { printf '[visitor] %s\n' "$*"; }
