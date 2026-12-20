@@ -2027,11 +2027,16 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         // count scaling (env-selectable curve) trades per-fact magnitude for fluency
         const size_t fact_count = runtime.memory_fact_keys.size();
         if (fact_count > 0) {
+            // total injection pressure must stay bounded as memory grows: each new fact
+            // writes at fraction/sqrt(count+1) so a brainfull of memories distributes
+            // instead of shouting. sqrt (not linear) because topic selectivity already
+            // suppresses off-topic facts in most contexts.
             const char * scale_mode = getenv("VSTRX_MEMORY_COUNT_SCALE");
-            if (scale_mode != nullptr && std::string(scale_mode) == "sqrt") {
-                output_fraction /= std::sqrt(double(fact_count + 1));
+            if (scale_mode != nullptr && std::string(scale_mode) == "off") {
             } else if (scale_mode != nullptr && std::string(scale_mode) == "linear") {
                 output_fraction /= double(fact_count + 1);
+            } else {
+                output_fraction /= std::sqrt(double(fact_count + 1));
             }
         }
         const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction, calibrated_keys, probed_values, topic_keys);
