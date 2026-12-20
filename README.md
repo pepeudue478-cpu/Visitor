@@ -89,6 +89,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Cyclic-generation repair | An exact repeating `Banana` token cycle was detected end to end; Visitor reduced grown-neuron output fraction from 0.002 to 0.0005 and appended a `vstrx-repair` audit record. |
 | Small-model validation | SmolLM2 135M accepted the same runtime, produced explicit chemistry mutation `vstrx-3364808135ee2c2e`, grew and semantically wired 7680 feed-forward neurons, and loaded in ungrafted stock llama.cpp after structural modification. |
 | User-directed grouped reversal | `Please undo that adaptation.` reversed both companion token-embedding and feed-forward mutation records byte-exactly as one operation; a repeated reversal found no active adaptation. |
+| Neutral-probe calibration | A SmolLM2 artifact stored neutral baseline probes before growth, validated newly wired neurons on the first reload at output fraction 0.00002, then consolidated twice to 0.00008 through marine-biology use while neutral probes stayed within the stored behavioral envelope. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
 
 The final validation model at the time of the proof contained these embedded record types:
@@ -267,11 +268,13 @@ Visitor modifies model artifacts and runtime libraries. Those operations need ex
 
 The runtime graft is a real filesystem modification. It is not disguised as anything else. It remains installed until restored through the installer, and restoration is designed to be byte-exact.
 
+A Visitor artifact is also the memory. Its embedded ledger can contain interest terms, adaptation domains, timestamps, mutation IDs, and weight backups. Sharing an adapted GGUF shares that history; keep the original clean checkpoint separately.
+
 ## Current boundaries
 
 Visitor currently provides narrow, domain-directed plasticity. It can alter local token behavior and selected weight rows, and it can physically grow, prune, and recreate feed-forward neurons in validated Gemma and Llama artifacts. It does not prove generalized knowledge acquisition, broad semantic learning, fine-tuning quality, or beneficial autonomous training. Structural growth is a mechanical and initialization proof: grown neurons can be semantically wired and strengthened by use, but the project does not yet claim that they become generally useful representations or that use-dependent strengthening is always beneficial.
 
-The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above. Same-process live plasticity is validated for the CPU mmap runtime; backends that copy weights into separate host or GPU memory may expose those changes only after a model reload. When concurrent server slots make user-turn attribution ambiguous, Visitor skips plasticity rather than risking a cross-request write.
+The project also does not claim that stock software executes passive GGUF data without any compatibility layer. The dynamic runtime graft is the current activation mechanism, and its limits are documented above. Same-process live plasticity is validated for shape-preserving synaptic mutation in the CPU mmap runtime; backends that copy weights into separate host or GPU memory may expose those changes only after a model reload. Structural growth and pruning replace the checkpoint atomically, so a running process keeps the old mapped model shape and must reload before using the new one. When concurrent server slots make user-turn attribution ambiguous, Visitor skips plasticity rather than risking a cross-request write.
 
 ## Linux installation
 

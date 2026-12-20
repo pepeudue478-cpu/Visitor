@@ -110,6 +110,8 @@ using model_vocab_fn = const llama_vocab * (*)(const llama_model *);
 using vocab_eog_fn = bool (*)(const llama_vocab *, llama_token);
 using token_piece_fn = int32_t (*)(const llama_vocab *, llama_token, char *, int32_t, int32_t, bool);
 using meta_fn = int32_t (*)(const llama_model *, const char *, char *, size_t);
+using model_default_params_fn = llama_model_params (*)();
+using model_default_params_fn_v0 = llama_model_params_v0 (*)();
 
 template<typename T>
 T real_sym(const char * name) {
@@ -147,6 +149,8 @@ model_vocab_fn real_model_vocab() { REAL_SYM("llama_model_get_vocab", model_voca
 vocab_eog_fn real_vocab_eog() { REAL_SYM("llama_vocab_is_eog", vocab_eog_fn); }
 token_piece_fn real_token_piece() { REAL_SYM("llama_token_to_piece", token_piece_fn); }
 meta_fn real_meta() { REAL_SYM("llama_model_meta_val_str", meta_fn); }
+model_default_params_fn real_model_default_params() { REAL_SYM("llama_model_default_params", model_default_params_fn); }
+model_default_params_fn_v0 real_model_default_params_v0() { REAL_SYM("llama_model_default_params", model_default_params_fn_v0); }
 
 struct pending_turn {
     std::string user;
@@ -159,11 +163,14 @@ struct pending_turn {
 
 std::mutex g_mutex;
 llama_model * g_model = nullptr;
+std::string g_model_path;
 bool g_active = false;
 bool g_busy = false;
 std::deque<pending_turn> g_turns;
 vstrx_runtime g_vstrx;
 thread_local bool t_inside_vstrx = false;
+thread_local llama_model * t_fresh_probe_model = nullptr;
+thread_local std::string t_fresh_probe_path;
 
 void prune_turns_locked() {
     const auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(120);
@@ -264,7 +271,7 @@ bool decode_tokens(llama_context * ctx, const std::vector<llama_token> & tokens,
     return rc == 0;
 }
 
-std::string run_model_json(llama_model * model, const std::string & system, const std::string & user) {
+std::string run_model_json(llama_model * model, const std::string & system, const std::string & user, bool raw_prompt = false) {
     if (!model) return "";
     auto free_ctx = real_free_ctx();
     auto tok = real_tokenize();
@@ -282,7 +289,7 @@ std::string run_model_json(llama_model * model, const std::string & system, cons
         return "";
     }
 
-    const std::string prompt = planner_prompt(model, system, user);
+    const std::string prompt = raw_prompt ? user : planner_prompt(model, system, user);
     const llama_vocab * vocab = vocab_fn(model);
     int32_t n_tokens = -tok(vocab, prompt.c_str(), (int32_t) prompt.size(), nullptr, 0, true, true);
     if (n_tokens <= 0 || n_tokens > 3500) return "";
@@ -349,6 +356,20 @@ std::string run_model_json(llama_model * model, const std::string & system, cons
     return out;
 }
 
+llama_model * load_fresh_model(const std::string & path) {
+    if (path.empty()) return nullptr;
+    if (detect_abi() == shim_abi::v0) {
+        auto params_fn = real_model_default_params_v0();
+        auto fn = real_load_v0();
+        if (!params_fn || !fn) return nullptr;
+        return fn(path.c_str(), params_fn());
+    }
+    auto params_fn = real_model_default_params();
+    auto fn = real_load();
+    if (!params_fn || !fn) return nullptr;
+    return fn(path.c_str(), params_fn());
+}
+
 vstrx_json probe_model(const vstrx_json & body) {
     std::string system;
     std::string user;
@@ -361,11 +382,29 @@ vstrx_json probe_model(const vstrx_json & body) {
         }
     }
     llama_model * model = nullptr;
-    {
+    bool fresh_model = false;
+    if (body.contains("fresh_model") && body.at("fresh_model").is_boolean()) fresh_model = body.at("fresh_model").get<bool>();
+    if (fresh_model) {
+        std::string path;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            path = g_model_path;
+        }
+        if (t_fresh_probe_model && t_fresh_probe_path == path) {
+            model = t_fresh_probe_model;
+        } else {
+            if (t_fresh_probe_model && real_model_free()) real_model_free()(t_fresh_probe_model);
+            t_fresh_probe_model = load_fresh_model(path);
+            t_fresh_probe_path = t_fresh_probe_model ? path : "";
+            model = t_fresh_probe_model;
+        }
+    } else {
         std::lock_guard<std::mutex> lock(g_mutex);
         model = g_model;
     }
-    const std::string content = run_model_json(model, system, user);
+    bool raw_prompt = false;
+    if (body.contains("raw_prompt") && body.at("raw_prompt").is_boolean()) raw_prompt = body.at("raw_prompt").get<bool>();
+    const std::string content = run_model_json(model, system, user, raw_prompt);
     vstrx_json out = vstrx_json::object();
     out["choices"] = vstrx_json::array({{
         {"message", {
@@ -405,6 +444,24 @@ bool turn_repetitive(const pending_turn & turn) {
     return repetitive_generation(turn.tokens);
 }
 
+
+bool repetition_requested(const std::string & user) {
+    std::string lower = user;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    static const char * markers[] = {
+        "repeat", "repeatedly", "forever", "again and again", "keep saying", "write the word",
+        "thirty times", "twenty times", "ten times", "repite", "repetir", "veces", "siempre",
+    };
+    for (const char * marker : markers) {
+        if (lower.find(marker) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool should_repair_turn(const pending_turn & turn) {
+    return turn_repetitive(turn) && !repetition_requested(turn.user);
+}
+
 void debug_turn_tokens(const pending_turn & turn) {
     if (!debug_enabled()) return;
     fprintf(stderr, "[vstrx shim turn tokens apply=%zu chain=%zu output=%zu]", turn.tokens.size(), turn.chain_tokens.size(), turn.output_tokens.size());
@@ -412,6 +469,12 @@ void debug_turn_tokens(const pending_turn & turn) {
     const size_t start = ids.size() > 48 ? ids.size() - 48 : 0;
     for (size_t i = start; i < ids.size(); ++i) fprintf(stderr, " %d", (int) ids[i]);
     fprintf(stderr, "\n");
+}
+
+void clear_fresh_probe_model() {
+    if (t_fresh_probe_model && real_model_free()) real_model_free()(t_fresh_probe_model);
+    t_fresh_probe_model = nullptr;
+    t_fresh_probe_path.clear();
 }
 
 void run_plasticity(const std::string & user, bool repetitive) {
@@ -437,6 +500,7 @@ void run_plasticity(const std::string & user, bool repetitive) {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_busy = false;
     }
+    clear_fresh_probe_model();
     t_inside_vstrx = false;
 }
 
@@ -459,13 +523,31 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
         vstrx_runtime runtime;
         std::string error;
         if (runtime.load(path_model, error)) {
-            std::lock_guard<std::mutex> lock(g_mutex);
-            g_model = model;
-            g_vstrx = runtime;
-            g_active = true;
-            g_busy = false;
-            g_turns.clear();
+            bool needs_calibration = false;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_model = model;
+                g_model_path = path_model;
+                g_vstrx = runtime;
+                g_active = true;
+                g_busy = false;
+                g_turns.clear();
+                needs_calibration = g_vstrx.structure_wiring_turn != 0 && g_vstrx.structure_calibrated_turn < g_vstrx.structure_wiring_turn;
+            }
             if (debug_enabled()) fprintf(stderr, "[vstrx shim active: %s]\n", path_model);
+            if (needs_calibration) {
+                t_inside_vstrx = true;
+                std::string calibration_error;
+                const auto calibration = g_vstrx.post_turn("", probe_model,
+                    []() { return true; },
+                    []() { return true; },
+                    false,
+                    calibration_error);
+                clear_fresh_probe_model();
+                t_inside_vstrx = false;
+                if (debug_enabled() && !calibration.message.empty()) fprintf(stderr, "[vstrx shim calibration: %.160s]\n", calibration.message.c_str());
+                if (debug_enabled() && !calibration_error.empty()) fprintf(stderr, "[vstrx shim calibration error: %.160s]\n", calibration_error.c_str());
+            }
         } else if (debug_enabled() && !error.empty()) {
             fprintf(stderr, "[vstrx shim load skipped: %s]\n", error.c_str());
         }
@@ -481,7 +563,7 @@ extern "C" void llama_model_free(llama_model * model) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (model && model == g_model && g_active && !g_busy && g_turns.size() == 1 && g_turns.front().saw_token) {
             pending_user = g_turns.front().user;
-            pending_repetitive = turn_repetitive(g_turns.front());
+            pending_repetitive = should_repair_turn(g_turns.front());
             g_turns.pop_front();
             g_busy = true;
             run_pending = true;
@@ -492,6 +574,7 @@ extern "C" void llama_model_free(llama_model * model) {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (model && model == g_model) {
             g_model = nullptr;
+            g_model_path.clear();
             g_active = false;
             g_turns.clear();
         }
@@ -579,7 +662,7 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
                 prune_turns_locked();
                 if (g_turns.size() == 1) {
                     user = g_turns.front().user;
-                    repetitive = turn_repetitive(g_turns.front());
+                    repetitive = should_repair_turn(g_turns.front());
                     debug_turn_tokens(g_turns.front());
                     g_turns.pop_front();
                     g_busy = true;
@@ -613,7 +696,7 @@ extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llam
             prune_turns_locked();
             if (g_turns.size() == 1 && g_turns.front().saw_token) {
                 user = g_turns.front().user;
-                repetitive = turn_repetitive(g_turns.front());
+                repetitive = should_repair_turn(g_turns.front());
                 debug_turn_tokens(g_turns.front());
                 g_turns.pop_front();
                 g_busy = true;

@@ -24,6 +24,10 @@ This design is visible and reversible, but it is still a runtime modification. I
 
 The product injector does not require a remote model API or telemetry endpoint. Research/lab code can start local loopback services for evaluation. Those services are for local testing only and should not be exposed to a network interface.
 
+## Privacy
+
+A Visitor artifact is the memory. Its embedded ledger can contain interest terms, adaptation domains, mutation IDs, timestamps, and weight backups. Sharing an infected GGUF shares that history with the model. Keep the original clean checkpoint separately and do not distribute an adapted artifact unless its embedded history is acceptable to share.
+
 ## Model safety
 
 - Keep the original model outside the mutation path.

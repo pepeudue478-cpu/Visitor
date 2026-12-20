@@ -118,6 +118,17 @@ curl -L --fail --retry 3 -o "$WORKDIR/llama.cpp.tar.gz" \
 printf '%s  %s\n' "$LLAMA_ARCHIVE_SHA256" "$WORKDIR/llama.cpp.tar.gz" | sha256sum -c - >/dev/null
 mkdir -p "$WORKDIR/llama.cpp"
 tar -xzf "$WORKDIR/llama.cpp.tar.gz" -C "$WORKDIR/llama.cpp" --strip-components=1
+python3 - "$WORKDIR/llama.cpp/cmake/build-info.cmake" <<'PYEOF'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+text = text.replace(
+    "OUTPUT_STRIP_TRAILING_WHITESPACE\n        RESULT_VARIABLE",
+    "OUTPUT_STRIP_TRAILING_WHITESPACE\n        ERROR_QUIET\n        RESULT_VARIABLE",
+)
+path.write_text(text)
+PYEOF
 
 log "building stock llama.cpp runtime"
 "$CMAKE_BIN" -S "$WORKDIR/llama.cpp" -B "$WORKDIR/llama-build" \

@@ -48,7 +48,11 @@ struct vstrx_runtime {
     uint64_t structure_growth_per_layer = 0;
     double structure_output_fraction = 0;
     uint64_t structure_consolidations = 0;
+    uint64_t structure_wiring_turn = 0;
+    uint64_t structure_calibrated_turn = 0;
+    bool structural_reload_required = false;
     std::vector<std::string> structure_trigger_terms;
+    vstrx_json structure_neutral_baseline = vstrx_json::array();
     std::map<std::string, vstrx_interest> interests;
     std::map<std::string, uint64_t> adaptations;
     std::vector<vstrx_adaptation_state> adaptation_records;

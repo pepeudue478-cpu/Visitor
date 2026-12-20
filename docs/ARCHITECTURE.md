@@ -17,6 +17,7 @@ An injected artifact contains appended records:
 | `vstrx-wiring` | Semantic initialization record for newly grown feed-forward neurons. |
 | `vstrx-consolid` | Audit record for use-dependent strengthening of grown-neuron output synapses. |
 | `vstrx-repair` | Audit record for automatic damping after cyclic low-entropy generation is detected. |
+| `vstrx-calib` | Neutral-probe validation record for grown-neuron wiring or rejected consolidation. |
 
 The GGUF itself remains passive. A compatible runtime must activate the embedded payload.
 
@@ -47,11 +48,15 @@ After a response completes, the embedded controller can:
 7. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
 8. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
 9. grow or physically prune feed-forward neurons when structural thresholds are reached, retaining growth while its triggering interest terms remain in use;
-10. initialize grown neurons with centroid-decorrelated token-embedding gate directions, a centroid common-mode up-projection carrier, and conservative output synapses oriented by token embeddings, then strengthen those output synapses in bounded steps when the triggering interests are used again;
-11. dampen grown-neuron output synapses automatically when cyclic low-entropy generation is detected;
-12. append verification records or roll back.
+10. initialize grown neurons with centroid-decorrelated token-embedding gate directions, a centroid common-mode up-projection carrier, and very small output synapses oriented by token embeddings, storing neutral baseline probe behavior in the wiring record;
+11. on the first reload after structural growth, validate the wired neurons in a fresh probe model, dampen or neutralize their output synapses when neutral behavior collapses, leaks the target domain into unrelated probes, becomes newly repetitive, or diverges sharply from the stored baseline;
+12. strengthen output synapses in bounded steps when triggering interests are used again, rejecting and byte-restoring a consolidation step when the same neutral-probe validation fails;
+13. dampen grown-neuron output synapses automatically when cyclic low-entropy generation is detected and the user did not ask for repetition;
+14. append verification records or roll back.
 
-The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, semantic initialization of grown neurons, bounded use-dependent consolidation, cyclic-generation repair, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
+The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, semantic initialization of grown neurons, neutral-probe calibration, bounded use-dependent consolidation, cyclic-generation repair, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
+
+Shape-preserving row mutations can become visible in a running CPU mmap runtime. Structural growth and pruning replace the checkpoint atomically; the already running process keeps the old mapped inode and must reload the model before it uses the new shape. Visitor therefore blocks further plasticity in that process after a structural rewrite instead of mixing two model shapes.
 
 ## Source layout
 
