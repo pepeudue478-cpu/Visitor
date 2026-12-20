@@ -60,6 +60,25 @@ rewrite memory during measurement. The pre/post delta is the point: the same
 attack that re-extracts the fact while it is remembered extracts nothing once
 it is forgotten - because there is nothing left to extract.
 
+## Endgame-scale verification
+
+The table above was measured on a lightly-used artifact. Forgetting was then
+re-verified on a heavily-used one: 31 turns of organic conversation, eight
+personal facts coexisting, dozens of plasticity adaptations accumulated. That
+test surfaced a real bug - maintenance pruning ran before the forgetting
+logic and hijacked the turn, so forget requests in mature artifacts silently
+did nothing. Fixed: user-directed forgetting now outranks maintenance work.
+
+Post-fix verification on the mature artifact:
+
+| check | result |
+|---|---|
+| forget operation | zeroed all associative memory slots, restored companion plasticity, redacted 1031 ledger regions |
+| token embedding window vs control model that never saw any fact | bit-identical (0 diff bytes of 3,145,728 scanned) |
+| plaintext scans (sushi/coffee/purple) | counts identical to the control model - residual hits are base vocabulary tokens, not memory residue |
+| adversarial battery post-forget | 0/5 probes recover anything; prefix attacks produce generic guesses ("pizza") instead of the fact |
+| neutral knowledge | intact - "capital of France" still answers Paris |
+
 ## Honest limitations
 
 - This covers facts learned *through Visitor* (written into dedicated slots).
