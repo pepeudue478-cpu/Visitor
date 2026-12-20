@@ -20,6 +20,8 @@ Installing the graft changes the runtime library search result. The original lib
 
 This design is visible and reversible, but it is still a runtime modification. Install it only into a runtime you control, and prefer a copied or dedicated llama.cpp backend while testing.
 
+The embedded runtime payload is native executable code. Never install a graft from a third-party Visitor artifact unless you trust its origin and can audit the embedded payload. Create artifacts locally with the injector whenever possible. Signed payload provenance is still a roadmap item, so artifact trust is currently a user decision rather than a cryptographic guarantee.
+
 ## Network behavior
 
 The product injector does not require a remote model API or telemetry endpoint. Research/lab code can start local loopback services for evaluation. Those services are for local testing only and should not be exposed to a network interface.

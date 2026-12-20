@@ -3,7 +3,7 @@ import {Box, Newline, Spacer, Text, render, useApp, useInput} from 'ink'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
-import {open, stat} from 'node:fs/promises'
+import {open, stat, unlink} from 'node:fs/promises'
 import path from 'node:path'
 import {promisify} from 'node:util'
 
@@ -585,8 +585,11 @@ function App() {
 
     runInjection(selected, outputPath, setStep, patchTelemetry)
       .then(() => setScreen('done'))
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
+        try {
+          if (existsSync(outputPath)) await unlink(outputPath)
+        } catch {}
         setNotice(message)
         setScreen('error')
       })
@@ -881,6 +884,7 @@ function App() {
           <Text color="cyan">{outputPath}</Text>
           <Newline />
           {notice && <Text color="yellow">{notice}</Text>}
+          {selected.visitorArtifact && <Text color="yellow">Existing artifacts carry native runtime code. Install the graft only if you trust this artifact's origin.</Text>}
           {detailItems.map((item, index) => (
             <MenuItem key={item.id} active={index === detailIndex} disabled={item.id === 'execute' && (selected.compatibility === 'unsupported' || selected.visitorArtifact)}>
               {item.label}
