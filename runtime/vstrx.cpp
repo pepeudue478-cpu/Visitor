@@ -503,7 +503,7 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     FILE * raw_src = fopen(runtime.model_path.string().c_str(), "rb");
     if (!raw_src) throw std::runtime_error("cannot open model for structural growth");
     std::unique_ptr<FILE, file_closer> src(raw_src);
-    const auto old_records = read_records(src.get(), {"vstrx", "vstrxrt-x64", "vstrx-interest"});
+    const auto old_records = read_records(src.get(), {"vstrx", "vstrxrt-x64", "vstrx-interest", "vstrx-mutation", "vstrx-prune", "vstrx-memory", "vstrx-wiring", "vstrx-calib", "vstrx-repair", "vstrx-consolid"});
     const auto permissions = std::filesystem::status(runtime.model_path).permissions();
 
     std::vector<uint64_t> new_offsets(layout.tensors.size());
@@ -596,6 +596,10 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     out.reset();
     std::filesystem::permissions(tmp, permissions, ec);
 
+    // mutation/prune/memory records must survive structural rewrites: their row
+    // indices remain valid because growth only appends rows, so adaptation backups
+    // stay restorable. without this, every memory write (which grows slots) destroyed
+    // the companion plasticity backups and forgetting could never reverse them.
     std::set<size_t> preserved;
     for (const char * type : {"vstrx", "vstrxrt-x64", "vstrx-interest"}) {
         for (size_t i = old_records.size(); i-- > 0;) {
@@ -603,6 +607,15 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
                 preserved.insert(i);
                 break;
             }
+        }
+    }
+    for (size_t i = 0; i < old_records.size(); ++i) {
+        if (old_records[i].payload.empty()) continue;
+        if (old_records[i].type == "vstrx-mutation" || old_records[i].type == "vstrx-prune" ||
+            old_records[i].type == "vstrx-memory" || old_records[i].type == "vstrx-wiring" ||
+            old_records[i].type == "vstrx-calib" || old_records[i].type == "vstrx-repair" ||
+            old_records[i].type == "vstrx-consolid") {
+            preserved.insert(i);
         }
     }
     for (size_t i = 0; i < old_records.size(); ++i) {
@@ -1354,6 +1367,84 @@ void write_zero_row(FILE * f, const gguf_tensor_info & tensor, int64_t row) {
     if (!write_exact(f, offset, raw.data(), raw.size())) throw std::runtime_error("cannot write zeroed neuron row");
 }
 
+// privacy redaction for user-directed forgetting: the append-only ledger
+// structurally preserves history, but the plaintext bytes of forgotten content
+// are overwritten in place. only alphabetic terms of length >= 4 are redactable;
+// short or numeric terms are too collision-prone inside quantized tensor data.
+bool redactable_term(const std::string & term) {
+    if (term.size() < 4) return false;
+    for (const char ch : term) {
+        if (!std::isalpha(static_cast<unsigned char>(ch))) return false;
+    }
+    return true;
+}
+
+uint64_t redact_terms_in_file(const std::filesystem::path & path, const std::vector<std::string> & terms) {
+    std::vector<std::string> needles;
+    for (const auto & t : terms) {
+        if (!redactable_term(t)) continue;
+        std::string low = t;
+        for (char & ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (std::find(needles.begin(), needles.end(), low) == needles.end()) needles.push_back(low);
+    }
+    if (needles.empty()) return 0;
+    // scan only the appended-record region: tokenizer vocabulary and tensor
+    // data legitimately contain the same words and must never be touched
+    uint64_t region_start = 0;
+    try {
+        region_start = scan_gguf_layout(path).base_end;
+    } catch (...) {
+        return 0;
+    }
+    FILE * raw = fopen(path.string().c_str(), "r+b");
+    if (!raw) return 0;
+    std::unique_ptr<FILE, file_closer> f(raw);
+    fseek(f.get(), 0, SEEK_END);
+    const uint64_t size = uint64_t(ftell(f.get()));
+    if (region_start >= size) return 0;
+    size_t longest = 0;
+    for (const auto & n : needles) longest = std::max(longest, n.size());
+    const uint64_t chunk = 8 * 1024 * 1024;
+    std::vector<char> buf(chunk + longest + 1);
+    uint64_t redacted = 0;
+    uint64_t pos = region_start;
+    while (pos < size) {
+        const uint64_t start = pos == region_start ? region_start : pos - longest;
+        const uint64_t want = std::min<uint64_t>(chunk + longest, size - start);
+        if (fseek(f.get(), int64_t(start), SEEK_SET) != 0) break;
+        const size_t got = fread(buf.data(), 1, size_t(want), f.get());
+        if (got == 0) break;
+        std::string low;
+        low.resize(got);
+        for (size_t i = 0; i < got; ++i) low[i] = char(std::tolower(static_cast<unsigned char>(buf[i])));
+        std::vector<std::pair<uint64_t, size_t>> hits;
+        for (const auto & n : needles) {
+            size_t at = 0;
+            while ((at = low.find(n, at)) != std::string::npos) {
+                hits.push_back({start + at, n.size()});
+                at += n.size();
+            }
+        }
+        std::sort(hits.begin(), hits.end());
+        uint64_t covered_until = 0;
+        for (const auto & hit : hits) {
+            if (hit.first < covered_until) continue;
+            covered_until = hit.first + hit.second;
+            std::vector<char> blank(hit.second, ' ');
+            if (fseek(f.get(), int64_t(hit.first), SEEK_SET) == 0 &&
+                fwrite(blank.data(), 1, blank.size(), f.get()) == blank.size()) ++redacted;
+        }
+        pos = start + got;
+    }
+    fflush(f.get());
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+    return redacted;
+}
+
 void zero_ffn_rows(vstrx_runtime & runtime, uint64_t row_start, uint64_t count) {
     if (count == 0) return;
     const gguf_layout layout = scan_gguf_layout(runtime.model_path);
@@ -1665,6 +1756,19 @@ uint64_t reinforce_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, ui
     }
     (void)first_layer;
     return scaled;
+}
+
+std::vector<std::string> split_fact_key(const std::string & key) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= key.size()) {
+        const size_t pipe = key.find('|', start);
+        const std::string part = key.substr(start, pipe == std::string::npos ? std::string::npos : pipe - start);
+        if (!part.empty()) parts.push_back(part);
+        if (pipe == std::string::npos) break;
+        start = pipe + 1;
+    }
+    return parts;
 }
 
 std::string memory_fact_key(const std::vector<std::string> & terms) {
@@ -2523,6 +2627,16 @@ bool explicit_adaptation_request(const std::string & user_text) {
 bool adaptation_reversal_request(const std::string & user_text) {
     const std::string lower = lower_ascii(user_text);
     if (contains_any(lower, {"forget that", "forget it", "forget what", "olvidate de", "olvidalo", "olvidar eso"})) return true;
+    // widened forgetting: "forget my favorite food", "forget everything about me".
+    // negated forms ("don't forget", "never forget") are remember requests, not forgetting
+    if (lower.find("forget") != std::string::npos || lower.find("olvida") != std::string::npos) {
+        const bool negated = contains_any(lower, {"don't forget", "do not forget", "dont forget", "never forget", "no olvides", "no te olvides"});
+        if (!negated) {
+            const bool verb = contains_any(lower, {"forget", "olvidate", "olvidalo", "olvidar", "olvidá"});
+            const bool target = contains_any(lower, {"my ", "the ", "your ", "everything", "anything", "all", "about me", "what you know", "todo", "toda"});
+            if (verb && target) return true;
+        }
+    }
     const bool verb = contains_any(lower, {"undo", "revert", "rollback", "deshac", "revert"});
     const bool target = contains_any(lower, {"adaptation", "mutation", "plasticity", "weight change", "adaptaci", "mutaci", "plasticidad"});
     return verb && target;
@@ -3324,6 +3438,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 try {
                     const auto forget_fact = extract_memory_fact(user_text);
                     std::vector<uint64_t> zeroed_slots;
+                    std::vector<std::string> forgotten_fact_terms;
                     if (forget_fact.present && !forget_fact.terms.empty()) {
                         const std::string fkey = memory_fact_key(forget_fact.terms);
                         const std::string fvalue = select_memory_value_term(forget_fact.terms, user_text);
@@ -3344,6 +3459,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                             if (match) {
                                 zero_ffn_rows(*this, memory_fact_slots[fi], 8);
                                 zeroed_slots.push_back(memory_fact_slots[fi]);
+                                for (const auto & part : split_fact_key(memory_fact_keys[fi])) forgotten_fact_terms.push_back(part);
+                                if (fi < memory_fact_values.size() && !memory_fact_values[fi].empty()) forgotten_fact_terms.push_back(memory_fact_values[fi]);
                                 memory_fact_keys[fi].clear();
                                 if (fi < memory_fact_values.size()) memory_fact_values[fi].clear();
                             }
@@ -3354,6 +3471,10 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                     if (zeroed_slots.empty() && (total_forget || !forget_fact.present)) {
                         zero_ffn_rows(*this, memory_block_start, memory_slots_used);
                         memory_slots_used = 0;
+                        for (size_t fi = 0; fi < memory_fact_keys.size(); ++fi) {
+                            for (const auto & part : split_fact_key(memory_fact_keys[fi])) forgotten_fact_terms.push_back(part);
+                            if (fi < memory_fact_values.size() && !memory_fact_values[fi].empty()) forgotten_fact_terms.push_back(memory_fact_values[fi]);
+                        }
                         memory_fact_keys.clear();
                         memory_fact_values.clear();
                         memory_fact_key_vectors.clear();
@@ -3364,15 +3485,64 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                         out.message = "vstrx found no matching associative memory to forget";
                         return out;
                     }
+                    // complete unlearning: reverse the plasticity that accompanied the forgotten
+                    // facts, erase their interest memory, and redact their plaintext bytes from
+                    // the append-only ledger region. memory slots are already zeroed above.
+                    std::vector<std::string> surviving_terms;
+                    for (size_t fi = 0; fi < memory_fact_keys.size(); ++fi) {
+                        if (memory_fact_keys[fi].empty()) continue;
+                        for (const auto & part : split_fact_key(memory_fact_keys[fi])) surviving_terms.push_back(part);
+                        if (fi < memory_fact_values.size()) surviving_terms.push_back(memory_fact_values[fi]);
+                    }
+        uint64_t restored_adaptations = 0;
+                    // reverse chronological order: overlapping rows must end at their oldest
+                    // backup, so newer backups are written first and older ones land last
+                    for (size_t pos = adaptation_records.size(); pos-- > 0;) {
+                        auto & adaptation = adaptation_records[pos];
+                        if (!adaptation.active) continue;
+                        if (adaptation.domain.rfind("memory-", 0) != 0) continue;
+                        bool overlap = total_forget;
+                        if (!overlap) {
+                            for (const auto & term : adaptation.terms) {
+                                if (std::find(forgotten_fact_terms.begin(), forgotten_fact_terms.end(), term) != forgotten_fact_terms.end()) { overlap = true; break; }
+                            }
+                        }
+                        if (!overlap) continue;
+                        // restore the whole operation-turn group so companion mutations revert too
+                        std::vector<size_t> group;
+                        for (size_t g = 0; g < adaptation_records.size(); ++g) {
+                            if (!adaptation_records[g].active) continue;
+                            if (adaptation_records[g].operation_turn == adaptation.operation_turn) group.push_back(g);
+                        }
+                        for (const size_t g : group) {
+                            try {
+                                restore_adaptation(*this, adaptation_records[g], 0, "user-directed memory forgetting");
+                                ++restored_adaptations;
+                            } catch (...) {
+                            }
+                        }
+                    }
+                    std::vector<std::string> redact_terms;
+                    for (const auto & term : forgotten_fact_terms) {
+                        if (std::find(surviving_terms.begin(), surviving_terms.end(), term) != surviving_terms.end()) continue;
+                        if (std::find(redact_terms.begin(), redact_terms.end(), term) != redact_terms.end()) continue;
+                        redact_terms.push_back(term);
+                    }
+                    for (const auto & term : redact_terms) interests.erase(term);
+                    const uint64_t redacted_bytes = redact_terms_in_file(model_path, redact_terms);
                     json memory_forget = json::object();
                     memory_forget["format"] = "vstrx.memory-forget.v0";
                     memory_forget["turn"] = plastic_turn;
                     memory_forget["reason"] = "user-directed forgetting";
                     memory_forget["selective"] = !zeroed_slots.empty();
+                    memory_forget["restored_adaptations"] = double(restored_adaptations);
+                    memory_forget["redacted_regions"] = double(redacted_bytes);
                     const std::string dumped_forget = memory_forget.dump();
                     append_record(model_path, "vstrx-memory", std::vector<uint8_t>(dumped_forget.begin(), dumped_forget.end()));
                     out.mutated = true;
                     out.message = zeroed_slots.empty() ? "vstrx zeroed all associative memory slots" : "vstrx zeroed matching associative memory slots";
+                    if (restored_adaptations > 0) out.message += ", restored companion plasticity";
+                    if (redacted_bytes > 0) out.message += ", redacted " + std::to_string(redacted_bytes) + " ledger regions";
                     return out;
                 } catch (...) {
                 }
@@ -3516,14 +3686,12 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             plan = explicit_adaptation_plan(user_text);
             content = "explicit adaptation gate";
         } else if (fact.present) {
-            const uint64_t max_domain = uint64_t(json_number(mutation_cfg, "max_domain_adaptations", 3));
-            if (adaptations["memory-" + fact.terms.front()] < max_domain) {
-                plan = memory_adaptation_plan(fact);
-                content = "neural memory write";
-            } else {
-                plan = json();
-                content = "memory already consolidated";
-            }
+            // memory facts are exempt from the domain adaptation cap: distinct facts in one
+            // domain (sushi, ramen, pizza) must all be writable, and repeats of the same fact
+            // are already deduplicated by fact-key consolidation upstream. embedding steering
+            // accumulation stays bounded by idle pruning.
+            plan = memory_adaptation_plan(fact);
+            content = "neural memory write";
         } else if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune &&
                    json_bool(op, "memory_enabled", true) &&
                    possible_personal_content(user_text)) {
