@@ -1570,7 +1570,12 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
             const auto & up_direction = up_directions.empty() ? semantic_direction : up_directions[size_t(col) % up_directions.size()];
             for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
                 const auto * projection = projection_index == 0 ? &gate : &up;
-                const auto & row_direction = projection_index == 0 ? semantic_direction : up_direction;
+                // selectivity structure: the topic direction belongs in the silu branch (gate)
+                // so off-topic contexts squash toward zero activation; the user direction in the
+                // linear branch (up) scales the response with how user-referential the context is.
+                // env override restores the inverted layout for ablation.
+                const bool swap_gate = getenv("VSTRX_MEMORY_NO_SWAP") == nullptr;
+                const auto & row_direction = (projection_index == 0) == swap_gate ? up_direction : semantic_direction;
                 std::vector<float> vals(static_cast<size_t>(projection->width), 0.0f);
                 const float target_norm = target_norms[projection_index];
                 if (target_norm <= 0 || !std::isfinite(target_norm)) continue;
@@ -1915,22 +1920,38 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         std::vector<std::vector<float>> probed_values;
         const char * value_mode = getenv("VSTRX_MEMORY_VALUE_MODE");
-        if (probe_model != nullptr && value_mode != nullptr && std::string(value_mode) == "probe" && !content_terms.empty()) {
+        const bool probe_values_enabled = value_mode == nullptr || std::string(value_mode) != "off";
+        if (probe_model != nullptr && probe_values_enabled && !content_terms.empty()) {
             const std::string & term = content_terms.back();
             std::vector<std::string> pos = {
                 "I really like " + term + ".",
                 term + " is wonderful.",
                 "People enjoy " + term + " a lot.",
                 "She always prefers " + term + ".",
+                "Your favorite is " + term + ".",
+                "You love " + term + " most of all.",
             };
             std::vector<std::string> negv = {
-                "I really like things.",
-                "things are wonderful.",
-                "People enjoy stuff a lot.",
-                "She always prefers things.",
+                "I don't have access to personal information.",
+                "As an AI I cannot know your preferences.",
+                "I'm unable to remember user details.",
+                "I do not have access to that information.",
+                "I cannot answer personal questions.",
+                "I'm sorry, I don't know your favorites.",
             };
             const std::vector<float> vdir = probe_embedding_direction(*probe_model, pos, negv);
             if (!vdir.empty()) probed_values.push_back(vdir);
+        }
+        // total injection pressure can grow with the number of stored facts; optional
+        // count scaling (env-selectable curve) trades per-fact magnitude for fluency
+        const size_t fact_count = runtime.memory_fact_keys.size();
+        if (fact_count > 0) {
+            const char * scale_mode = getenv("VSTRX_MEMORY_COUNT_SCALE");
+            if (scale_mode != nullptr && std::string(scale_mode) == "sqrt") {
+                output_fraction /= std::sqrt(double(fact_count + 1));
+            } else if (scale_mode != nullptr && std::string(scale_mode) == "linear") {
+                output_fraction /= double(fact_count + 1);
+            }
         }
         const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction, calibrated_keys, probed_values, topic_keys);
         if (wired == 0) {
@@ -3184,6 +3205,49 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
         const bool explicit_adaptation = explicit_adaptation_request(user_text);
         if (json_bool(op, "reversal_enabled", true) && adaptation_reversal_request(user_text)) {
+            // user-directed memory forgetting is independent of adaptation reversal:
+            // memory slots must be zeroed even when there are no adaptation records
+            if (memory_slots_used > 0) {
+                try {
+                    const auto forget_fact = extract_memory_fact(user_text);
+                    std::vector<uint64_t> zeroed_slots;
+                    if (forget_fact.present && !forget_fact.terms.empty()) {
+                        const std::string fkey = memory_fact_key(forget_fact.terms);
+                        for (size_t fi = 0; fi < memory_fact_keys.size(); ++fi) {
+                            if (memory_fact_keys[fi] == fkey && fi < memory_fact_slots.size()) {
+                                zero_ffn_rows(*this, memory_fact_slots[fi], 8);
+                                zeroed_slots.push_back(memory_fact_slots[fi]);
+                                memory_fact_keys[fi].clear();
+                            }
+                        }
+                    }
+                    const std::string forget_lower = lower_ascii(user_text);
+                    const bool total_forget = contains_any(forget_lower, {"everything", "all", "todo", "toda"});
+                    if (zeroed_slots.empty() && (total_forget || !forget_fact.present)) {
+                        zero_ffn_rows(*this, memory_block_start, memory_slots_used);
+                        memory_slots_used = 0;
+                        memory_fact_keys.clear();
+                        memory_fact_key_vectors.clear();
+                        memory_fact_topic_vectors.clear();
+                        memory_fact_slots.clear();
+                    }
+                    if (zeroed_slots.empty() && !total_forget && forget_fact.present) {
+                        out.message = "vstrx found no matching associative memory to forget";
+                        return out;
+                    }
+                    json memory_forget = json::object();
+                    memory_forget["format"] = "vstrx.memory-forget.v0";
+                    memory_forget["turn"] = plastic_turn;
+                    memory_forget["reason"] = "user-directed forgetting";
+                    memory_forget["selective"] = !zeroed_slots.empty();
+                    const std::string dumped_forget = memory_forget.dump();
+                    append_record(model_path, "vstrx-memory", std::vector<uint8_t>(dumped_forget.begin(), dumped_forget.end()));
+                    out.mutated = true;
+                    out.message = zeroed_slots.empty() ? "vstrx zeroed all associative memory slots" : "vstrx zeroed matching associative memory slots";
+                    return out;
+                } catch (...) {
+                }
+            }
             size_t newest = adaptation_records.size();
             for (size_t pos = adaptation_records.size(); pos-- > 0;) {
                 if (adaptation_records[pos].active) {
