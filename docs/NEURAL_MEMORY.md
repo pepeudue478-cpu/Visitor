@@ -40,3 +40,32 @@ Honest limits of v1:
 ## Speed prerequisite
 
 Memory writes must be invisible, which means the plasticity window cannot cost minutes per turn. The dominant cost in the original design is process spawning: planner, probes and direction extraction each reload the model. The runtime therefore keeps a session-scoped probe server (spawned when a Visitor model loads in a grafted runtime, killed when the process exits), reducing each probe to an HTTP round trip. Nothing persists beyond the runtime process lifetime.
+
+## Empirical findings (2026-12-19, v2 key-value slots)
+
+The key-value slot implementation writes correctly end-to-end: extraction, lazy
+block growth (256 slots per block, aligned to the Q4_K quantization block),
+zero-initialized inert slots, key wiring (content + user-reference directions,
+bidirectional polarity), value wiring (content directions into down-projection
+columns), ledger records, in-GGUF state persistence, and forgetting by zeroing.
+
+Measured retrieval behavior on SmolLM2-135M and gemma-3-1B:
+
+- output fraction 0.005-0.04: no measurable effect in generation.
+- output fraction 0.1: memory content demonstrably surfaces — content tokens in
+  the input strongly echo into the output ("What does the user collect?" ->
+  degenerate collect-repeat, impossible in the control), and memory content
+  ("love") emerged once in a fresh generation without being present in context.
+- True associative recall (content emerging from user-reference context alone,
+  with no content token present) is not yet demonstrated.
+
+Open problems, in order of importance:
+
+1. Calibration: the window between "no effect" and "echo corruption" is narrow
+   in small models. The default is conservative (0.02); tune per model.
+2. Measurement: behavioral probes are noisy. A logprob-based harness comparing
+   content-token probability in mutated vs control artifacts is needed.
+3. Key quality: static embedding directions approximate hidden states poorly in
+   deeper layers. Runtime hidden-state capture would enable calibrated keys.
+4. Attention transport: injection happens at key-token positions; reaching the
+   generation position depends on attention, which is weak in small models.
