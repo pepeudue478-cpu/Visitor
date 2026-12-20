@@ -1912,7 +1912,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         if (!value_term.empty()) {
             for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
                 if (runtime.memory_fact_keys[fi].empty()) continue;
-                if (fi >= runtime.memory_fact_values.size() || runtime.memory_fact_values[fi] != value_term) continue;
+                if (fi >= runtime.memory_fact_values.size() || lowercase_ascii(runtime.memory_fact_values[fi]) != lowercase_ascii(value_term)) continue;
                 if (fi < runtime.memory_fact_slots.size()) {
                     const uint64_t existing_start = runtime.memory_fact_slots[fi];
                     const double factor = 1.2;
@@ -3521,7 +3521,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                             // extracts different surface terms than the original fact but is
                             // about the same memory
                             bool match = memory_fact_keys[fi] == fkey;
-                            if (!match && !fvalue.empty() && fi < memory_fact_values.size() && memory_fact_values[fi] == fvalue) match = true;
+                            if (!match && !fvalue.empty() && fi < memory_fact_values.size() && lower_ascii(memory_fact_values[fi]) == lower_ascii(fvalue)) match = true;
                             if (!match) {
                                 // topic-term overlap: the forget request names a term stored in the key
                                 for (const auto & t : forget_fact.terms) {
