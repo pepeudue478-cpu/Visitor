@@ -71,6 +71,8 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Rollback | Manual rollback restored the FFN mutation byte-exactly (`matches_original_state=true`). |
 | Concurrent use | Two simultaneous adaptation requests produced one mutation and one cooldown, not a write race. |
 | Fixed interest memory | The fixed-capacity `vstrx-interest` record updated in place without growing the GGUF. |
+| Llama 3.2 1B | Explicit chemistry adaptation produced mutation `vstrx-97d4c1f662ae0f1e`; 4096 feed-forward neurons were grown, physically pruned, and both artifacts loaded in stock llama.cpp. |
+| Behavioral direction | After that adaptation, the indirect chemistry target improved from rank 88 / -6.4868 logprob to rank 78 / -6.2922. This is measurable movement, not proof of broad learning. |
 
 The final validation model at the time of the proof contained these embedded record types:
 
@@ -322,7 +324,7 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Cross-process write locking and cooldown synchronization
 - [x] Manual rollback for native Visitor mutations
 - [ ] Real LM Studio application validation
-- [ ] Broader model architecture validation beyond Gemma
+- [ ] Broader model architecture validation beyond Gemma and Llama
 - [ ] Stronger semantic regression suites
 - [ ] Declarative dimension graph for heterogeneous or per-layer growth
 - [ ] Signed embedded payloads and artifact provenance

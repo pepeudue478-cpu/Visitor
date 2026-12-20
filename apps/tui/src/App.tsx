@@ -110,7 +110,7 @@ function inferModel(filePath: string, size = 'unknown'): Model {
     size,
     arch,
     quant,
-    compatibility: arch === 'gemma' ? 'compatible' : arch === 'unknown' ? 'unsupported' : 'needs validation',
+    compatibility: arch === 'gemma' || arch === 'llama' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
   }
 }
 
