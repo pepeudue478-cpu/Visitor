@@ -1681,6 +1681,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 runtime.memory_fact_keys.clear();
                 runtime.memory_fact_slots.clear();
                 runtime.memory_fact_key_vectors.clear();
+                runtime.memory_fact_topic_vectors.clear();
             }
         }
         if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
@@ -1704,15 +1705,15 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             for (const auto & term : content_terms) key_terms.push_back(term);
         }
         std::vector<std::string> value_terms;
+        static const std::vector<std::string> nonvalue_terms_static = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much", "very", "named", "have", "has", "been", "being", "best", "friend", "friends", "playful", "passion", "demanding", "could", "every", "since", "school", "life", "cooking", "honestly", "usually", "almost", "everything"};
+        auto is_nonvalue = [&](const std::string & t) {
+            for (const auto & g : nonvalue_terms_static) if (t == g) return true;
+            return false;
+        };
         if (!content_terms.empty()) {
             std::string best_value = content_terms.back();
             {
                 const std::string lower_fact = lowercase_ascii(fact_text);
-                static const std::vector<std::string> nonvalue = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much", "very", "named", "have", "has", "been", "being", "best", "friend", "friends", "playful", "passion", "demanding", "could", "every", "since", "school", "life", "cooking", "honestly", "usually", "almost", "everything"};
-                auto is_nonvalue = [&](const std::string & t) {
-                    for (const auto & g : nonvalue) if (t == g) return true;
-                    return false;
-                };
                 for (const auto & term : content_terms) {
                     if (term.size() < 3 || is_nonvalue(term)) continue;
                     bool numeric = true;
@@ -1741,9 +1742,8 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             value_terms.push_back(best_value);
             for (size_t vi = 0; vi + 1 < content_terms.size() && value_terms.size() < 8; ++vi) {
                 const auto & term = content_terms[vi];
-                if (term.size() >= 4) value_terms.push_back(term);
+                if (term.size() >= 4 && !is_nonvalue(term) && term != best_value) value_terms.push_back(term);
             }
-            if (content_terms.back() != best_value) value_terms.push_back(content_terms.back());
         }
         std::vector<std::vector<float>> calibrated_keys;
         std::vector<std::vector<float>> topic_keys;
@@ -1793,7 +1793,18 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                     "Tell me about the user and their interests",
                     "The user's preferred things are",
                 };
-                const std::vector<float> tkey = probe_embedding_direction(*probe_model, topic_prompts, topic_neutral);
+                std::vector<float> tkey = probe_embedding_direction(*probe_model, topic_prompts, topic_neutral);
+                if (!tkey.empty() && !key.empty() && key.size() == tkey.size()) {
+                    double proj = 0, unorm = 0;
+                    for (size_t i = 0; i < tkey.size(); ++i) { proj += double(tkey[i]) * key[i]; unorm += double(key[i]) * key[i]; }
+                    if (unorm > 1e-9) for (size_t i = 0; i < tkey.size(); ++i) tkey[i] -= float(proj / unorm) * key[i];
+                }
+                for (const auto & existing : runtime.memory_fact_topic_vectors) {
+                    if (existing.size() != tkey.size() || tkey.empty()) continue;
+                    double proj = 0;
+                    for (size_t i = 0; i < tkey.size(); ++i) proj += double(tkey[i]) * existing[i];
+                    for (size_t i = 0; i < tkey.size(); ++i) tkey[i] -= float(proj) * existing[i];
+                }
                 if (!tkey.empty()) topic_keys.push_back(tkey);
             }
         }
@@ -1844,6 +1855,14 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         runtime.memory_fact_keys.push_back(key);
         runtime.memory_fact_slots.push_back(slot_start);
         if (!kvstore.empty()) runtime.memory_fact_key_vectors.push_back(kvstore);
+        if (!topic_keys.empty()) {
+            std::vector<float> tv = topic_keys.front();
+            const float tn = l2norm(tv);
+            if (tn > 0 && std::isfinite(tn)) {
+                for (float & x : tv) x /= tn;
+                runtime.memory_fact_topic_vectors.push_back(tv);
+            }
+        }
         return true;
     } catch (const std::exception & e) {
         error = e.what();
@@ -2412,6 +2431,15 @@ void append_interest_state(vstrx_runtime & runtime) {
         }
         state["memory_fact_key_vectors"] = vecs;
     }
+    {
+        json tvecs = json::array();
+        for (const auto & tv : runtime.memory_fact_topic_vectors) {
+            json row = json::array();
+            for (float x : tv) row.push_back(x);
+            tvecs.push_back(row);
+        }
+        state["memory_fact_topic_vectors"] = tvecs;
+    }
     state["interests"] = json::array();
     std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
     std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
@@ -2785,6 +2813,15 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                     if (!kv.empty()) runtime.memory_fact_key_vectors.push_back(std::move(kv));
                 }
             }
+            if (state.contains("memory_fact_topic_vectors") && state.at("memory_fact_topic_vectors").is_array()) {
+                runtime.memory_fact_topic_vectors.clear();
+                for (const auto & row : state.at("memory_fact_topic_vectors")) {
+                    if (!row.is_array()) continue;
+                    std::vector<float> tv;
+                    for (const auto & x : row) if (x.is_number()) tv.push_back(float(x.get<double>()));
+                    if (!tv.empty()) runtime.memory_fact_topic_vectors.push_back(std::move(tv));
+                }
+            }
             if (state.contains("memory_fact_keys") && state.at("memory_fact_keys").is_array()) {
                 runtime.memory_fact_keys = json_strings(state, "memory_fact_keys");
             }
@@ -3049,6 +3086,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                     memory_slots_used = 0;
                     memory_fact_keys.clear();
                     memory_fact_key_vectors.clear();
+                    memory_fact_topic_vectors.clear();
                     memory_fact_slots.clear();
                     json memory_forget = json::object();
                     memory_forget["format"] = "vstrx.memory-forget.v0";

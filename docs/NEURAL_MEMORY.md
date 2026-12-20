@@ -139,3 +139,18 @@ other favorite-topic prompts) is under test.
 Defaults: memory_output_fraction 0.03, 8 slots per fact, keys in last 5 layers.
 Env overrides: VSTRX_MEMORY_FRACTION, VSTRX_MEMORY_LAYERS, VSTRX_MEMORY_SLOTS,
 VSTRX_MEMORY_VALUE_MODE, VSTRX_MEMORY_NO_CALIB, VSTRX_MEMORY_NO_TOPIC.
+
+## Fraction calibration curve (2026-12-19 night, local)
+
+Measured on gemma-3-1b, single writes per fact, free generation at temp 0:
+
+- 0.03: no visible effect - output matches control template verbatim
+- 0.06: clean verbalization - "**coffee**" produced as answer with coherent
+  continuation, no repetition (rep=0.00), neutral contexts intact
+- 0.10: generation collapse - incoherent acceptance babble, memory floods output
+
+The repetition failure mode ("coffee coffee coffee") is a positive feedback
+loop: generated content re-activates the topic-conjunctive keys. The 0.05-0.07
+zone appears to be where injection is strong enough to surface once but too
+weak to sustain the loop. Production default should move from 0.03 to ~0.06,
+pending multi-fact interference validation at that strength.
