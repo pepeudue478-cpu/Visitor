@@ -63,6 +63,8 @@ struct vstrx_runtime {
     std::vector<std::string> memory_fact_values;
     std::vector<uint64_t> memory_fact_slots;
     std::vector<double> memory_fact_strength;
+    std::vector<std::string> memory_fact_texts;
+    uint64_t memory_verify_cursor = 0;
     std::vector<std::vector<float>> memory_fact_key_vectors;
     std::vector<std::vector<float>> memory_fact_topic_vectors;
     std::vector<float> memory_user_key_cached;
@@ -76,3 +78,8 @@ struct vstrx_runtime {
                            bool generation_repetitive,
                            std::string & error);
 };
+
+uint64_t verify_memory_at_load(vstrx_runtime & runtime,
+                               const std::function<vstrx_json(const vstrx_json &)> & probe_model,
+                               uint64_t max_facts,
+                               std::string & error);

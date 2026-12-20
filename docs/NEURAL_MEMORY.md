@@ -270,3 +270,59 @@ its calibrated frames and adjust its strength toward a target band (strengthenin
 memories, damping dominant ones). This mirrors memory consolidation during sleep and
 would close the loop that direct-question recall currently lacks, without per-write
 inference cost. Not yet implemented.
+
+## Closed-loop verification at load (implemented, validated)
+
+The in-session activation negative result had a constructive corollary: at fresh process
+load the running model reflects the checkpoint file exactly, so load time is the one
+moment where memory surfacing can be measured validly. Visitor now uses it as a
+homeostatic control loop, conceptually similar to sleep consolidation in biological memory.
+
+**Mechanism.** At model load, before serving any user traffic, the shim verifies up to 3
+stored memories per load (round-robin cursor persisted in interest state, so every memory
+is verified across successive loads). For each memory:
+
+1. A positive probe completes the memory's calibrated frame greedily (10 tokens). The best
+   frame is the original user statement with the value removed (`my dog is named` -> the
+   completion should produce the value), because the keys were written from exactly that
+   activation context. Facts without stored text fall back to a topic-template frame.
+2. If the value surfaces in its own frame, a negative probe (`The capital of France is`)
+   checks whether it leaks into unrelated generation. The leak probe is skipped for
+   non-surfacing memories, halving their cost.
+3. Strength is adjusted toward a target band by scaling the memory's down-projection
+   columns (output magnitude only; keys untouched, so selectivity is preserved):
+   - not surfacing -> strengthen x1.3 per pass, capped at 3.0
+   - surfacing and leaking -> dampen x0.75 per pass, floored at 0.4
+   - surfacing without leaking -> stable, no change
+
+Probes run on a single freshly loaded model instance shared across the pass (decoding on
+the host model inside its own load hook crashes ggml graph allocation; the fresh instance
+also measures exactly the file state the next process will see). Verification never runs
+with `VSHIM_NO_PLASTICITY` or `VSHIM_NO_VERIFY` set, can be disabled with the
+`memory_verify` program flag, and writes one `vstrx.memory-verify` record per memory with
+the measurement and the action taken, so the whole control history is auditable in the
+checkpoint itself.
+
+**Validated behavior** (gemma-3-1b, fresh artifact, three facts):
+
+- `marco` (topicless person fact): did not surface at strength 1.0. The loop strengthened
+  it 1.3 -> 1.69 -> 2.2 -> 2.86 -> 3.0 across successive loads, at which point the value
+  started completing its frame (positive hit) and the loop switched to stable. This is the
+  central result: closed-loop calibration drives weak memories into the surfacing band
+  without any manual tuning.
+- `food|sushi`: positive hit at strength 1.0 from the first pass, stable across ten
+  consecutive verifications, never leaking. Strong memories are left untouched.
+- `nala` (rare proper noun): never surfaced even at the 3.0 cap. The control history
+  isolates why: competing with the base model's strong prior for common dog names requires
+  more bandwidth than the cap allows. Memories that cannot reach the band become visible
+  as diagnostic data instead of silent failures.
+
+**Cost.** Probing adds roughly 10-15 seconds per load for a 3-fact pass on gemma-3-1b
+(one extra model load plus a handful of short greedy generations, amortized by rotation).
+Heavy but bounded; facts rotate so steady-state cost per load stays constant as memory grows.
+
+**Known limits.** Selective forget still matches against key terms only: `forget my best
+friend` does not match the key `marco` and falls back to total forgetting. Stored fact
+texts (now persisted per memory) are the obvious future matching signal. Measurements are
+single-sample greedy; memories near the surfacing threshold can flip between passes as
+other memories are strengthened around them, which the loop corrects on subsequent loads.

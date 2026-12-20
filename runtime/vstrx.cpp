@@ -1758,6 +1758,9 @@ uint64_t reinforce_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, ui
     return scaled;
 }
 
+
+
+
 std::vector<std::string> split_fact_key(const std::string & key) {
     std::vector<std::string> parts;
     size_t start = 0;
@@ -1879,7 +1882,8 @@ std::string select_memory_value_term(const std::vector<std::string> & content_te
 
 bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string> & content_terms,
                          const std::string & fact_text_raw, double output_fraction, std::string & error,
-                         const std::function<json(const json &)> * probe_model = nullptr) {
+                         const std::function<json(const json &)> * probe_model = nullptr,
+                         const std::string & user_text = "") {
     try {
         std::string fact_text = fact_text_raw;
         const std::string prefix = "user memory write: ";
@@ -1970,6 +1974,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 if (fi < runtime.memory_fact_key_vectors.size()) runtime.memory_fact_key_vectors[fi].clear();
                 if (fi < runtime.memory_fact_topic_vectors.size()) runtime.memory_fact_topic_vectors[fi].clear();
                 if (fi < runtime.memory_fact_strength.size()) runtime.memory_fact_strength[fi] = 1.0;
+                if (fi < runtime.memory_fact_texts.size()) runtime.memory_fact_texts[fi].clear();
                 if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx memory update: %s replaced by %s]\n", existing.c_str(), key.c_str());
             }
         }
@@ -2196,6 +2201,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         if (!have_reuse) runtime.memory_slots_used += slots_per_fact;
         runtime.memory_fact_keys.push_back(key);
         runtime.memory_fact_values.push_back(select_memory_value_term(content_terms, fact_text));
+        runtime.memory_fact_texts.push_back(!user_text.empty() ? user_text : fact_text);
         runtime.memory_fact_slots.push_back(slot_start);
         runtime.memory_fact_strength.push_back(1.0);
         // vectors stay index-aligned with the fact arrays even when empty, so
@@ -2783,6 +2789,8 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["memory_fact_values"] = runtime.memory_fact_values;
     state["memory_fact_slots"] = runtime.memory_fact_slots;
     state["memory_fact_strength"] = runtime.memory_fact_strength;
+    state["memory_fact_texts"] = runtime.memory_fact_texts;
+    state["memory_verify_cursor"] = runtime.memory_verify_cursor;
     {
         json vecs = json::array();
         for (const auto & kv : runtime.memory_fact_key_vectors) {
@@ -3266,6 +3274,14 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             while (runtime.memory_fact_strength.size() < runtime.memory_fact_keys.size()) {
                 runtime.memory_fact_strength.push_back(1.0);
             }
+            runtime.memory_fact_texts.clear();
+            if (state.contains("memory_fact_texts") && state.at("memory_fact_texts").is_array()) {
+                runtime.memory_fact_texts = json_strings(state, "memory_fact_texts");
+            }
+            while (runtime.memory_fact_texts.size() < runtime.memory_fact_keys.size()) {
+                runtime.memory_fact_texts.push_back("");
+            }
+            runtime.memory_verify_cursor = uint64_t(json_number(state, "memory_verify_cursor", 0));
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
                 for (const auto & item : state.at("interests")) {
@@ -3319,6 +3335,125 @@ void refresh_shared_state(vstrx_runtime & runtime) {
 }
 
 } // namespace
+
+// closed-loop memory verification: probe each live fact in its calibrated frame and
+// adjust output strength toward a target band. weak memories are strengthened,
+// leaking memories are damped. runs at load time, where the freshly loaded model
+// reflects the file exactly, so the measurements are valid unlike in-session probes.
+uint64_t verify_memory_at_load(vstrx_runtime & runtime,
+                               const std::function<json(const json &)> & probe_model,
+                               uint64_t max_facts,
+                               std::string & error) {
+    if (probe_model == nullptr) return 0;
+    uint64_t verified = 0;
+    try {
+        // load() restores only a subset of the memory state; pull the full fact
+        // bookkeeping (slots, values, strengths) before measuring anything.
+        refresh_shared_state(runtime);
+        // collect live fact indices
+        std::vector<size_t> live;
+        for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
+            if (!runtime.memory_fact_keys[fi].empty() && fi < runtime.memory_fact_slots.size()) live.push_back(fi);
+        }
+        if (live.empty()) return 0;
+        // round-robin window so every fact is verified across successive loads
+        const size_t start = size_t(runtime.memory_verify_cursor % live.size());
+        auto gen_probe = [&probe_model](const std::string & prompt, int n) {
+            json body = json::object();
+            body["messages"] = json::array({{{"role", "user"}, {"content", prompt}}});
+            body["temperature"] = 0;
+            body["max_tokens"] = n;
+            body["n_predict"] = n;
+            body["stream"] = false;
+            body["fresh_model"] = true;
+            body["hold_fresh"] = true;
+            body["raw_prompt"] = true;
+            try {
+                const json response = probe_model(body);
+                return response.at("choices").at(0).at("message").at("content").get<std::string>();
+            } catch (...) {
+                return std::string();
+            }
+        };
+        for (size_t k = 0; k < live.size() && verified < max_facts; ++k) {
+            const size_t fi = live[(start + k) % live.size()];
+            const std::string key = runtime.memory_fact_keys[fi];
+            const std::string value = fi < runtime.memory_fact_values.size() ? runtime.memory_fact_values[fi] : "";
+            if (value.empty()) continue;
+            // build the positive frame from topic terms (key parts minus the value and filler)
+            std::vector<std::string> topic_parts;
+            for (const auto & part : split_fact_key(key)) {
+                if (lowercase_ascii(part) == lowercase_ascii(value)) continue;
+                if (memory_is_nonvalue(part)) continue;
+                topic_parts.push_back(part);
+            }
+            std::string topic;
+            for (const auto & p : topic_parts) { if (!topic.empty()) topic += " "; topic += p; }
+            const std::string lvalue = lowercase_ascii(value);
+            std::string frame;
+            // best frame: reconstruct the original statement with the value removed,
+            // since the keys were written from exactly that activation context
+            const std::string ftext = fi < runtime.memory_fact_texts.size() ? runtime.memory_fact_texts[fi] : "";
+            if (!ftext.empty()) {
+                std::string lf = lowercase_ascii(ftext);
+                const size_t vpos = lf.find(lvalue);
+                std::string prefix = vpos != std::string::npos ? ftext.substr(0, vpos) : ftext;
+                // trim trailing whitespace; the completion continues where the value was
+                while (!prefix.empty() && prefix.back() == ' ') prefix.pop_back();
+                if (prefix.size() >= 8) frame = prefix;
+            }
+            if (frame.empty() && !topic.empty()) {
+                frame = "Question: What is the user's favorite " + topic + "? Answer: The user's favorite " + topic + " is";
+            }
+            if (frame.empty()) {
+                frame = "Something important to the user is";
+            }
+            const std::string pos_out = lowercase_ascii(gen_probe(frame, 10));
+            const bool positive_hit = pos_out.find(lvalue) != std::string::npos;
+            // the leak probe only matters when the memory surfaces in its own frame;
+            // skipping it otherwise halves the verification cost for weak memories
+            bool negative_leak = false;
+            if (positive_hit) {
+                const std::string neg_out = lowercase_ascii(gen_probe("The capital of France is", 8));
+                negative_leak = neg_out.find(lvalue) != std::string::npos;
+            }
+            double cur = fi < runtime.memory_fact_strength.size() ? runtime.memory_fact_strength[fi] : 1.0;
+            double factor = 1.0;
+            const char * action = "stable";
+            if (!positive_hit && cur < 3.0) {
+                factor = std::min(1.3, 3.0 / cur);
+                action = "strengthen";
+            } else if (positive_hit && negative_leak && cur > 0.4) {
+                factor = std::max(0.75, 0.4 / cur);
+                action = "dampen";
+            }
+            if (factor != 1.0) {
+                reinforce_memory_slots(runtime, runtime.memory_fact_slots[fi], 8, factor);
+                if (fi < runtime.memory_fact_strength.size()) runtime.memory_fact_strength[fi] = cur * factor;
+                cur = cur * factor;
+            }
+            json record = json::object();
+            record["format"] = "vstrx.memory-verify.v0";
+            record["fact_key"] = key;
+            record["positive_hit"] = positive_hit;
+            record["negative_leak"] = negative_leak;
+            record["action"] = action;
+            record["factor"] = factor;
+            record["strength"] = cur;
+            record["slot_start"] = runtime.memory_fact_slots[fi];
+            const std::string dumped = record.dump();
+            append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+            ++verified;
+        }
+        if (!live.empty()) {
+            runtime.memory_verify_cursor = uint64_t((start + std::min(verified, (uint64_t) live.size())) % live.size());
+        }
+        if (verified > 0) append_interest_state(runtime);
+    } catch (const std::exception & e) {
+        error = e.what();
+    }
+    return verified;
+}
 
 bool vstrx_runtime::pregrow_memory(uint64_t block, std::string & error) {
     try {
@@ -3558,6 +3693,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                 if (fi < memory_fact_key_vectors.size()) memory_fact_key_vectors[fi].clear();
                                 if (fi < memory_fact_topic_vectors.size()) memory_fact_topic_vectors[fi].clear();
                                 if (fi < memory_fact_strength.size()) memory_fact_strength[fi] = 1.0;
+            if (fi < memory_fact_texts.size()) memory_fact_texts[fi].clear();
                             }
                         }
                     }
@@ -3889,7 +4025,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
                 try { memory_fraction = std::stod(env_fraction); } catch (...) {}
             }
-            if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error, &probe_model)) {
+            if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error, &probe_model, user_text)) {
                 memory_slots_write_done = true;
             } else {
                 memory_slots_write_error = memory_error;

@@ -408,6 +408,8 @@ llama_model * load_fresh_model(const std::string & path) {
     return fn(path.c_str(), params);
 }
 
+llama_model * g_verify_model_hold = nullptr;
+
 vstrx_json probe_model(const vstrx_json & body) {
     std::string system;
     std::string user;
@@ -422,7 +424,21 @@ vstrx_json probe_model(const vstrx_json & body) {
     llama_model * model = nullptr;
     bool fresh_model = false;
     if (body.contains("fresh_model") && body.at("fresh_model").is_boolean()) fresh_model = body.at("fresh_model").get<bool>();
-    if (fresh_model) {
+    bool hold_fresh = false;
+    if (body.contains("hold_fresh") && body.at("hold_fresh").is_boolean()) hold_fresh = body.at("hold_fresh").get<bool>();
+    if (fresh_model && hold_fresh) {
+        model = g_verify_model_hold;
+        if (!model) {
+            std::string path;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                path = g_model_path;
+            }
+            model = load_fresh_model(path);
+            g_verify_model_hold = model;
+        }
+        fresh_model = false; // held across probes; freed explicitly after the verification pass
+    } else if (fresh_model) {
         std::string path;
         {
             std::lock_guard<std::mutex> lock(g_mutex);
@@ -682,6 +698,26 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
                 t_inside_vstrx = false;
                 if (debug_enabled() && !calibration.message.empty()) fprintf(stderr, "[vstrx shim calibration: %.160s]\n", calibration.message.c_str());
                 if (debug_enabled() && !calibration_error.empty()) fprintf(stderr, "[vstrx shim calibration error: %.160s]\n", calibration_error.c_str());
+            }
+            // closed-loop memory verification at load: the freshly loaded model reflects the
+            // file exactly, so this is the one place where memory surfacing can be measured
+            // validly and strength can be calibrated toward the target band.
+            bool verify_enabled = true;
+            if (getenv("VSHIM_NO_VERIFY") != nullptr) verify_enabled = false;
+            if (getenv("VSHIM_NO_PLASTICITY") != nullptr) verify_enabled = false;
+            if (g_vstrx.program.contains("memory_verify") && g_vstrx.program["memory_verify"].is_boolean()
+                && !g_vstrx.program["memory_verify"].get<bool>()) verify_enabled = false;
+            if (verify_enabled && g_vstrx.memory_slots_used > 0) {
+                t_inside_vstrx = true;
+                std::string verify_error;
+                const uint64_t nverified = verify_memory_at_load(g_vstrx, probe_model, 3, verify_error);
+                t_inside_vstrx = false;
+                if (nverified > 0) fprintf(stderr, "[vstrx shim: verified %llu associative memories against surfacing frames]\n", (unsigned long long) nverified);
+                if (!verify_error.empty()) fprintf(stderr, "[vstrx shim verify error: %.160s]\n", verify_error.c_str());
+                if (g_verify_model_hold && real_model_free()) {
+                    real_model_free()(g_verify_model_hold);
+                    g_verify_model_hold = nullptr;
+                }
             }
         } else if (debug_enabled() && !error.empty()) {
             fprintf(stderr, "[vstrx shim load skipped: %s]\n", error.c_str());
