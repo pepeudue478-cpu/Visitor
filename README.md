@@ -56,6 +56,26 @@ Visitor's headline experiment: memory encoded in the model's own neurons instead
 - **Forgetting**: "forget it" zeroes the memory slots, selectively per fact or in total.
 - **Fluency**: a homeostatic negative-feedback wiring keeps generation clean — memory surfaces without the repetition loops that naive weight injection produces.
 
+Measured on a hidden personalization QA suite (logprob scoring): the virgin control answers **12.5%**; after one ordinary 31-turn conversation the same model answers **50%** — a 4x improvement absorbed entirely through weight modification, with neutral knowledge (capitals, jokes, facts) byte-identical to the control.
+
+A real session, unedited — the chat on the left, the live memory-event watcher on the right:
+
+*The user mentions a fact once; the watcher shows the write into the model weights as it happens.*
+
+![A single mention writes the fact into neurons](docs/assets/memory-write.jpg)
+
+*Later, asked what to eat tonight, the model suggests sushi first — the memory surfacing from the weights, with no retrieval and nothing in the prompt.*
+
+![Recall emerges in free generation](docs/assets/memory-recall.jpg)
+
+*Repeating a fact consolidates it instead of duplicating it.*
+
+![Consolidation by repetition](docs/assets/memory-consolidation.jpg)
+
+*Correcting a fact replaces the old memory.*
+
+![Memory update on correction](docs/assets/memory-update.jpg)
+
 Mechanism, measurements, and honest limits (including what does not work yet) are documented in [`docs/NEURAL_MEMORY.md`](docs/NEURAL_MEMORY.md); the full validation evidence is in [`docs/MEMORY_EVIDENCE.md`](docs/MEMORY_EVIDENCE.md).
 
 ## What has been demonstrated
