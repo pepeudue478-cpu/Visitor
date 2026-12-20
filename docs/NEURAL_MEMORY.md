@@ -111,3 +111,31 @@ Evidence (forced-choice logprob deltas, mutated vs control, n_probs=1500):
 Mechanism summary: keys fire at generation positions when context is about the user (calibrated against answer-position contexts), values decode directly because injection is near the output head. No positional attention transport required - this was the decisive geometry change.
 
 Open problems: fluency degradation in user contexts at higher fractions, topic-selectivity across multiple facts (all facts currently share user-context keys), auto-calibration of fraction per model, validation at 3B+ scale.
+
+## Validated memory lifecycle (2026-12-19, local research build)
+
+The full memory loop is validated end-to-end on gemma-3-1b and qwen2.5-3b:
+
+1. **Write**: a single mention ("Remember that my favorite food is sushi") writes
+   the fact into grown FFN key-value slots with calibrated hidden-state keys
+   (contrastive user-context vs neutral directions, gamma-corrected for output
+   norm scaling) wired in the last 5 layers; values write in all layers.
+2. **Recall**: in fresh sessions, the written content surfaces as the top-ranked
+   completion in user-context probes: sushi logprob 0.00 (maximum) in all three
+   forced-choice probes vs -6.86 in control; qwen-3b boost x3800. Stereotype-free
+   (sushi is not the culturally stereotyped answer). Neutral contexts remain
+   byte-identical to control.
+3. **Consolidation**: repeating the same fact reinforces the existing slots
+   (x1.4 scaling of down-projection rows) instead of duplicating - memory
+   strengthens with use.
+4. **Forgetting**: "forget it" zeroes all memory slots; probes return to
+   control-identical behavior (sushi -6.83 vs -6.86 control).
+
+Multi-fact: three facts coexist with topic-conjunctive keys; drink and dance
+probes perfectly correct. Adjacent-topic separation (food/drink) is the open
+refinement; cross-topic contrastive calibration (topic key calibrated against
+other favorite-topic prompts) is under test.
+
+Defaults: memory_output_fraction 0.03, 8 slots per fact, keys in last 5 layers.
+Env overrides: VSTRX_MEMORY_FRACTION, VSTRX_MEMORY_LAYERS, VSTRX_MEMORY_SLOTS,
+VSTRX_MEMORY_VALUE_MODE, VSTRX_MEMORY_NO_CALIB, VSTRX_MEMORY_NO_TOPIC.
