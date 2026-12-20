@@ -241,7 +241,7 @@ readelf -d "$PREFIX/runtime/libllama-vstrx.so" | grep -q 'Shared library: \[libl
 # library stays reachable under its patched soname for the payload to forward to.
 cp "$real_lib" "$PREFIX/runtime/llama-bin/libllama-original.so"
 cp "$PREFIX/runtime/libllama-vstrx.so" "$real_lib"
-strings "$real_lib" | grep -q vstrx || fail "Visitor payload was not installed as libllama"
+strings "$real_lib" | grep vstrx >/dev/null 2>&1 || fail "Visitor payload was not installed as libllama"
 
 mkdir -p "$PREFIX/bin"
 cat > "$PREFIX/bin/vh-llama-cli" <<EOF2
