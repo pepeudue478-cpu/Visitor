@@ -3525,7 +3525,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 content = "memory already consolidated";
             }
         } else if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune &&
-                   json_bool(op, "memory_enabled", false) &&
+                   json_bool(op, "memory_enabled", true) &&
                    possible_personal_content(user_text)) {
             plan = model_memory_extraction(probe_model, op, user_text);
             if (!plan.is_null()) {
@@ -3615,7 +3615,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation.operation_turn = plastic_turn;
         adaptation.active = true;
         adaptation_records.push_back(std::move(adaptation));
-        if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
+        if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", true)) {
             std::string memory_error;
             double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.04);
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {

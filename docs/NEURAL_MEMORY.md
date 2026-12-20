@@ -220,3 +220,7 @@ system, selectively per fact when the fact is identifiable.
   assistant prior ("I" at logprob ~0 vs alternatives below -30), which is a
   physical limit of instruction tuning, not of the memory: verbalization uses
   the frames the model can enter.
+
+## Configuration
+
+Neural memory is enabled by default. To disable it, set `memory_enabled` to false in the mutation configuration of the graft. Injection intensity is `memory_output_fraction` (default 0.04, count-scaled). Writes only occur when the user volunteers personal facts; casual use triggers nothing.
