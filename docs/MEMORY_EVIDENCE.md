@@ -93,3 +93,33 @@ Measured reality at production config (gemma-1b, sqrt scaling):
 Artifacts and scripts: endgame conversation script (31 turns), disposition battery
 (12 probes), lifecycle test, benchmark suite. All measurements per-process with
 plasticity bypassed during measurement (probe contamination guard).
+
+## Update — persistence, unlearning, and honest frontier status (2026-12-20)
+
+### Persistent-process memory (server deployments)
+Root-caused and fixed a production-critical gap: the first memory write used to
+reshape feed-forward tensors, and any process that performed the reshape lost
+plasticity for the rest of its lifetime - memory died after the first fact in
+every long-running server. Visitor now pre-grows memory capacity at first load
+(256 slots per layer, ~32 facts) so memory writes are pure row writes. Measured:
+a persistent llama-server wrote 3/3 facts in one session (previously 1 write in
+31 turns), and server-written memory surfaces in the dispositional battery.
+In-session activation timing (live vs at next load) is not yet established.
+
+### Verifiable unlearning
+Forgetting now reverses companion plasticity byte-exactly: after forgetting,
+the token embedding region is bit-identical to a control model that never saw
+the fact (0 differing bytes in the 3 MB scan window), the plaintext terms are
+physically overwritten in the artifact, and the adversarial pre/post delta is
+clean - prefix attacks that re-extract the fact pre-forget extract nothing
+post-forget. Full evidence and battery: docs/UNLEARNING.md.
+
+### Honest frontier: repetition under heavy consolidation
+Dispositional probing at high consolidation depth shows repetition loops in
+some scenarios (e.g. morning-drink probes collapse to repeated tokens at rep
+0.84-0.95). This behavior is present in the original release validation
+artifact as well - it is a pre-existing frontier limitation of the current
+mechanism, not a regression: memory pressure at this strength sits close to a
+cliff, and small differences in consolidation depth tip generation into loops.
+Homeostatic wiring bounds but does not yet eliminate the failure at high fact
+counts. Neutral knowledge remains byte-perfect in all configurations.

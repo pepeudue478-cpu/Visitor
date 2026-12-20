@@ -78,6 +78,17 @@ A real session, unedited — the chat on the left, the live memory-event watcher
 
 Mechanism, measurements, and honest limits (including what does not work yet) are documented in [`docs/NEURAL_MEMORY.md`](docs/NEURAL_MEMORY.md); the full validation evidence is in [`docs/MEMORY_EVIDENCE.md`](docs/MEMORY_EVIDENCE.md).
 
+## Research results
+
+Three documented open problems in the literature meet Visitor's mechanism head-on.
+Each has a dedicated evidence document with measured numbers and honest failure analysis:
+
+| Problem | State of the art | Visitor result |
+| --- | --- | --- |
+| Machine unlearning | No method verifiably removes knowledge from an LLM; suppression methods are re-extracted by adversarial auditing | Physical removal: post-forget weights byte-identical to a control that never saw the fact; adversarial re-extraction drops from successful to 0/5. [docs/UNLEARNING.md](docs/UNLEARNING.md) |
+| Edited knowledge does not propagate to reasoning (MQuAKE line of work) | Editing methods store facts as lookup entries; multi-hop propagation is ~zero | First nonzero evidence of weight-written knowledge participating in reasoning chains: memory-only hits on 2/6 diagnostic multi-hop probes, 0/6 control. [docs/REASONING_INTEGRATION.md](docs/REASONING_INTEGRATION.md) |
+| Interpretability has no write primitive | The field reads features with sparse autoencoders but cannot implant features with known semantics | Visitor artifacts carry a ground-truth feature catalog: exact rows, semantics, and lifecycle of every implanted memory feature. [docs/INTERPRETABILITY.md](docs/INTERPRETABILITY.md) |
+
 ## What has been demonstrated
 
 These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx-runtime-proof.json) and [`validation/plasticity-lifecycle-proof.json`](validation/plasticity-lifecycle-proof.json). They are proofs of execution and mutation, not claims of broad capability improvement.
