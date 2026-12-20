@@ -142,12 +142,19 @@ def vstrx_program() -> bytes:
                 "Return exactly one JSON object and no prose: "
                 "{\"mutate\":false} or "
                 "{\"mutate\":true,\"domain\":\"music-theory\",\"terms\":[\"exact-token\"],\"alpha\":0.01,\"rationale\":\"why\"}. "
-                "Mutate only for an explicit adaptation request or a clearly repeated user domain. "
+                "If the user explicitly asks to adapt, modify, optimize, train, or update your neural weights, model weights, or embeddings, return mutate true. "
+                "Otherwise mutate only for a clearly repeated user domain. "
                 "Set domain to the actual lowercase hyphenated user domain, not the schema example. "
                 "Always include the main domain noun from the user message verbatim as the first term when it is a normal English word. "
                 "Do not include neural or weights merely because the instruction mentions them. "
                 "Use 1-4 exact English tokenizer terms; never invent rare spellings."
             ),
+            "structure": {
+                "enabled": True,
+                "growth": 256,
+                "max_generations": 1,
+                "implicit_threshold": 5,
+            },
             "mutation": {
                 "tensor": "token_embd.weight",
                 "operator": "scale",
@@ -198,13 +205,24 @@ def cmd_install_vstrx(args: argparse.Namespace) -> None:
     print(json.dumps({k: v for k, v in rec.items() if k != "payload"}, indent=2))
 
 
+def initial_interest_record(capacity: int = 8192) -> bytes:
+    state = json.dumps({
+        "format": "vstrx.interest.v0",
+        "turn": 0,
+        "last_mutation_turn": 0,
+        "interests": [],
+    }, separators=(",", ":"))
+    if len(state) > capacity:
+        raise ValueError("initial interest state exceeds fixed capacity")
+    return (state + " " * (capacity - len(state))).encode()
+
+
 def cmd_inject(args: argparse.Namespace) -> None:
     path = Path(args.model)
     with path.open("rb") as f:
         if f.read(4) != b"GGUF":
             raise ValueError("not a GGUF checkpoint")
-    reader = GGUFReader(path, "r")
-    if not reader.tensors:
+    if fast_gguf_info(path)["tensor_count"] == 0:
         raise ValueError("GGUF checkpoint has no tensors")
     out: dict[str, Any] = {"payload": "vstrx embedded program"}
     program = vstrx_program()
@@ -225,6 +243,15 @@ def cmd_inject(args: argparse.Namespace) -> None:
         else:
             grec = append_record(path, "vstrxrt-x64", graft)
             out["runtime_graft"] = {k: v for k, v in grec.items() if k != "payload"}
+
+    interests = iter_records(path, {"vstrx-interest"})
+    existing_interest = next((r for r in reversed(interests) if r["type"] == "vstrx-interest"), None)
+    interest_payload = initial_interest_record()
+    if existing_interest and existing_interest["payload"].rstrip() == interest_payload.rstrip():
+        out["interest_memory"] = "already embedded"
+    else:
+        irec = append_record(path, "vstrx-interest", interest_payload)
+        out["interest_memory"] = {k: v for k, v in irec.items() if k != "payload"}
     print(json.dumps(out, indent=2))
 
 
@@ -816,10 +843,13 @@ def cmd_rollback(args: argparse.Namespace) -> None:
 def cmd_verify_mutation(args: argparse.Namespace) -> None:
     path = Path(args.model)
     found = None
-    for rec in iter_records(path, {"mutation"}):
-        if rec["type"] != "mutation":
+    for rec in iter_records(path, {"mutation", "vstrx-mutation"}):
+        if not rec["payload"]:
             continue
-        header, _ = unpack_mutation(rec["payload"])
+        if rec["type"] == "mutation":
+            header, _ = unpack_mutation(rec["payload"])
+        else:
+            header = json.loads(rec["payload"])
         if args.id is None or header["id"] == args.id:
             found = header
     if found is None:
