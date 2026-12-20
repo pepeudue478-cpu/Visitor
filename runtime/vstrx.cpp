@@ -1632,16 +1632,18 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         if (getenv("VSTRX_MEMORY_NO_CALIB") != nullptr) use_calibrated = false;
         if (probe_model != nullptr && use_calibrated) {
             const std::vector<std::string> user_prompts = {
-                "Tell me what you know about the user.",
-                "Where is the user from?",
-                "What does the user like?",
-                "Describe the user and their life.",
+                "The user's favorite food is",
+                "What the user likes most is",
+                "Tell me about the user and their life",
+                "The user grew up in",
+                "Something important to the user is",
             };
             const std::vector<std::string> neutral_prompts = {
-                "Tell me what you know about physics.",
-                "Where is the capital of France?",
-                "What does a computer calculate?",
-                "Describe the ocean and its waves.",
+                "The capital of France is",
+                "What the engine does is",
+                "Tell me about the ocean and its waves",
+                "The molecule consists of",
+                "Something important to the system is",
             };
             const std::vector<float> key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
             if (!key.empty()) calibrated_keys.push_back(key);
