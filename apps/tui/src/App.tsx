@@ -407,7 +407,7 @@ async function scanSystem() {
   return models.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
 }
 
-async function runInjection(
+async function runInjectionUnchecked(
   selected: Model,
   outputPath: string,
   setStep: (step: number) => void,
@@ -468,6 +468,25 @@ async function runInjection(
   setStep(6)
   const outputSha = await hashFile(outputPath)
   patchTelemetry({outputSha, detail: 'output checksum frozen'})
+}
+
+async function runInjection(
+  selected: Model,
+  outputPath: string,
+  setStep: (step: number) => void,
+  patchTelemetry: (patch: Partial<Telemetry>) => void,
+) {
+  const targetExisted = existsSync(outputPath)
+  try {
+    await runInjectionUnchecked(selected, outputPath, setStep, patchTelemetry)
+  } catch (error) {
+    if (!targetExisted && existsSync(outputPath)) {
+      try {
+        await unlink(outputPath)
+      } catch {}
+    }
+    throw error
+  }
 }
 
 function Header() {
@@ -585,11 +604,8 @@ function App() {
 
     runInjection(selected, outputPath, setStep, patchTelemetry)
       .then(() => setScreen('done'))
-      .catch(async (error: unknown) => {
+      .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
-        try {
-          if (existsSync(outputPath)) await unlink(outputPath)
-        } catch {}
         setNotice(message)
         setScreen('error')
       })
