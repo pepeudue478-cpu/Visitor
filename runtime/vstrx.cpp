@@ -2871,6 +2871,8 @@ memory_fact extract_memory_fact(const std::string & user_text) {
         "my sister", "my mom", "my dad", "my team", "my car", "i play", "i study",
         "vivo en", "soy de", "odio", "no soporto", "mi cumpleanos", "mi esposa", "mi esposo", "mi hijo",
         "mi hija", "mi hermano", "mi hermana", "mi mama", "mi papa", "mi equipo", "estudio",
+        // spanish noun-first forms: "mi comida favorita" never contains the contiguous "mi favorit"
+        " favorita", " favorito", " preferida", " preferido", "favorita es", "favorito es",
     };
     static const char * explicit_markers[] = {
         "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
@@ -2898,7 +2900,22 @@ memory_fact extract_memory_fact(const std::string & user_text) {
             lower.rfind("how", 0) == 0 || lower.rfind("como", 0) == 0 || lower.rfind("why", 0) == 0;
         if (interrogative) return out;
     }
-    std::string fact = user_text.substr(best + best_len);
+    // spanish noun-first markers ("mi comida favorita es...") put the topic before the
+    // marker; rewind one word so the topic term survives in the extracted fact.
+    size_t fact_start = best + best_len;
+    {
+        const std::string matched = lower.substr(best, best_len);
+        if (matched.find("favorit") != std::string::npos || matched.find("preferid") != std::string::npos) {
+            size_t ws = lower.rfind(' ', best > 0 ? best - 1 : 0);
+            if (best > 0 && ws != std::string::npos && ws < best - 1) {
+                const std::string prior = lower.substr(ws + 1, best - ws - 1);
+                if (prior.size() >= 3 && prior != "mi" && prior != "el" && prior != "la" && prior != "un" && prior != "una") {
+                    fact_start = ws + 1;
+                }
+            }
+        }
+    }
+    std::string fact = user_text.substr(fact_start);
     const size_t punct = fact.find_first_of("\n.!?");
     if (punct != std::string::npos) fact.resize(punct);
     fact = fact.size() > 220 ? fact.substr(0, 220) : fact;
