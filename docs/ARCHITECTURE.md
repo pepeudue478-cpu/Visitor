@@ -62,7 +62,7 @@ Shape-preserving row mutations can become visible in a running CPU mmap runtime.
 
 | Path | Role |
 | --- | --- |
-| `apps/tui` | TypeScript/React terminal injector prototype built with Ink. |
+| `apps/tui` | TypeScript/React terminal injector built with Ink. |
 | `core` | GGUF injector and runtime-graft installer. |
 | `runtime` | `libllama` compatibility shim source and build script. |
 | `patches` | llama.cpp source patch for the compatible development integration. |

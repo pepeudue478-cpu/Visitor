@@ -1489,7 +1489,7 @@ bool repetitive_text(const std::string & text) {
         for (size_t start = 0; start + period <= words.size(); ++start) {
             std::string key;
             for (size_t i = 0; i < period; ++i) {
-                if (!key.empty()) key += '';
+                if (!key.empty()) key += '\x1f';
                 key += words[start + i];
             }
             ++counts[key];

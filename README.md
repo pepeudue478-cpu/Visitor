@@ -305,7 +305,7 @@ Generated `(VSTRX)` model copies are ordinary files and can be deleted separatel
 
 | Path | Role |
 | --- | --- |
-| [`apps/tui`](apps/tui) | TypeScript/React terminal injector prototype built with Ink. |
+| [`apps/tui`](apps/tui) | TypeScript/React terminal injector built with Ink. |
 | [`core`](core) | GGUF injector, mutation editor, ledger tools, and runtime-graft installer. |
 | [`runtime`](runtime) | Linux x86_64 `libllama` compatibility shim and build script. |
 | [`patches`](patches) | llama.cpp patch used for the compatible development integration. |
@@ -367,7 +367,7 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 
 ## Repository status
 
-This repository now contains the public implementation source for the injector core, runtime graft, llama.cpp integration patch, terminal UI prototype, validation evidence, and research instrumentation. Generated artifacts and private validation state remain excluded by design.
+This repository now contains the public implementation source for the injector core, runtime graft, llama.cpp integration patch, terminal UI, validation evidence, and research instrumentation. Generated artifacts and private validation state remain excluded by design.
 
 No model weights are distributed here. Users supply their own local GGUF artifacts.
 

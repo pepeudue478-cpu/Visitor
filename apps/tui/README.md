@@ -1,6 +1,6 @@
 # Visitor TUI
 
-TypeScript/React terminal injector prototype built with Ink.
+TypeScript/React terminal injector built with Ink.
 
 ## Run
 
@@ -17,11 +17,11 @@ Controls:
 - `Esc`: back
 - `Ctrl+C`: quit
 
-The current prototype can:
+The terminal interface can:
 
 - open the native file picker through `zenity` when available;
 - accept a GGUF path manually when the picker is unavailable or cancelled;
-- scan common local model locations for `*.gguf` files larger than 50 MB;
+- scan the filesystem for `*.gguf` files larger than 50 MB;
 - select a discovered artifact with arrow keys and Enter;
 - copy the selected model instead of mutating the original;
 - derive the output name as `<model-name> (VSTRX).gguf`;
