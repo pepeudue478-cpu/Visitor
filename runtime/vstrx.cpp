@@ -2851,6 +2851,13 @@ memory_fact extract_memory_fact(const std::string & user_text) {
         "my best friend", "my dog", "my cat", "my pet", "is named", "se llama", "i work as", "my job is",
         "my lucky", "i have a dog", "i have a cat", "trabajo como", "mi perro", "mi gato", "mi mejor amig",
         "me gusta", "me encanta", "prefiero", "uso", "soy ", "trabajo con", "trabajo en", "mi editor es", "mi favorit",
+        // identity, location, relations, negative preferences - human memory keeps these too
+        "i am a", "i'm a", "im a ", "i am an", "i'm an", "i live in", "i'm from", "im from", "i grew up",
+        "i hate", "i dislike", "can't stand", "cant stand", "my birthday", "i was born", "my wife", "my husband",
+        "my girlfriend", "my boyfriend", "my partner", "my hobby", "my son", "my daughter", "my brother",
+        "my sister", "my mom", "my dad", "my team", "my car", "i play", "i study",
+        "vivo en", "soy de", "odio", "no soporto", "mi cumpleanos", "mi esposa", "mi esposo", "mi hijo",
+        "mi hija", "mi hermano", "mi hermana", "mi mama", "mi papa", "mi equipo", "estudio",
     };
     static const char * explicit_markers[] = {
         "remember that", "remember this", "recuerda que", "recorda que", "no olvides que", "don't forget that",
