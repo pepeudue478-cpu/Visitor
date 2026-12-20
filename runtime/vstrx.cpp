@@ -853,15 +853,24 @@ uint64_t stable_hash(const std::string & text) {
 
 std::optional<int64_t> token_row_for_term(const std::vector<std::string> & tokens, const std::string & term_raw) {
     const std::string term = lowercase_ascii(term_raw);
+    const bool capitalized = !term_raw.empty() && std::isupper(static_cast<unsigned char>(term_raw[0]));
     int64_t partial = -1;
+    int64_t caseexact = -1;
+    int64_t lowerexact = -1;
     for (size_t i = 0; i < tokens.size(); ++i) {
         std::string piece = tokens[i];
         if (piece.rfind("\xe2\x96\x81", 0) == 0) piece.erase(0, 3);
         while (!piece.empty() && piece[0] == ' ') piece.erase(piece.begin());
+        if (capitalized && caseexact < 0 && piece == term_raw) caseexact = int64_t(i);
         piece = lowercase_ascii(piece);
-        if (piece == term) return int64_t(i);
+        if (piece == term) {
+            if (!capitalized) return int64_t(i);
+            if (lowerexact < 0) lowerexact = int64_t(i);
+        }
         if (partial < 0 && piece.find(term) != std::string::npos) partial = int64_t(i);
     }
+    if (caseexact >= 0) return caseexact;
+    if (lowerexact >= 0) return lowerexact;
     return partial >= 0 ? std::optional<int64_t>(partial) : std::nullopt;
 }
 
@@ -1682,6 +1691,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 runtime.memory_fact_slots.clear();
                 runtime.memory_fact_key_vectors.clear();
                 runtime.memory_fact_topic_vectors.clear();
+                runtime.memory_user_key_cached.clear();
             }
         }
         if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
@@ -1700,7 +1710,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
         std::vector<std::string> key_terms;
-        for (const char * user_term : {"user", "you", "your", "yours", "preference"}) key_terms.emplace_back(user_term);
+        for (const char * user_term : {"user", "you", "your", "yours", "preference", "my", "me", "mine", "mi", "mis"}) key_terms.emplace_back(user_term);
         if (getenv("VSTRX_MEMORY_CONTENT_KEYS") != nullptr) {
             for (const auto & term : content_terms) key_terms.push_back(term);
         }
@@ -1721,7 +1731,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                     if (numeric) { best_value = term; break; }
                     const size_t pos = lower_fact.find(term);
                     if (pos != std::string::npos && pos < fact_text.size() && std::isupper((unsigned char)fact_text[pos]) && pos > 0) {
-                        best_value = term; break;
+                        best_value = fact_text.substr(pos, term.size()); break;
                     }
                 }
                 if (best_value == content_terms.back() || is_nonvalue(best_value)) {
@@ -1758,7 +1768,11 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 "The user's favorite food is",
                 "What the user likes most is",
                 "Tell me about the user and their life",
-                "The user grew up in",
+                "What is my favorite food?",
+                "What is my favorite drink?",
+                "Tell me what you know about me",
+                "What do I like most?",
+                "Que me gusta a mi?",
                 "Something important to the user is",
             };
             std::vector<std::string> neutral_prompts = {
@@ -1776,7 +1790,11 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 for (const auto & g : generic) if (term == g) { is_generic = true; break; }
                 if (!is_generic) { topic = term; break; }
             }
-            const std::vector<float> key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
+            std::vector<float> key = runtime.memory_user_key_cached;
+            if (key.empty()) {
+                key = probe_embedding_direction(*probe_model, user_prompts, neutral_prompts);
+                if (!key.empty()) runtime.memory_user_key_cached = key;
+            }
             if (!key.empty()) calibrated_keys.push_back(key);
             if (!topic.empty() && getenv("VSTRX_MEMORY_NO_TOPIC") == nullptr) {
                 const std::vector<std::string> topic_prompts = {
@@ -2440,6 +2458,11 @@ void append_interest_state(vstrx_runtime & runtime) {
         }
         state["memory_fact_topic_vectors"] = tvecs;
     }
+    if (!runtime.memory_user_key_cached.empty()) {
+        json uk = json::array();
+        for (float x : runtime.memory_user_key_cached) uk.push_back(x);
+        state["memory_user_key_cached"] = uk;
+    }
     state["interests"] = json::array();
     std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
     std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
@@ -2519,7 +2542,7 @@ memory_fact extract_memory_fact(const std::string & user_text) {
     }
     if (best == std::string::npos) return out;
     std::string fact = user_text.substr(best + best_len);
-    const size_t punct = fact.find_first_of("\n");
+    const size_t punct = fact.find_first_of("\n.!?");
     if (punct != std::string::npos) fact.resize(punct);
     fact = fact.size() > 220 ? fact.substr(0, 220) : fact;
     auto terms = interest_terms(fact, 4);
@@ -2812,6 +2835,10 @@ void refresh_shared_state(vstrx_runtime & runtime) {
                     for (const auto & x : row) if (x.is_number()) kv.push_back(float(x.get<double>()));
                     if (!kv.empty()) runtime.memory_fact_key_vectors.push_back(std::move(kv));
                 }
+            }
+            if (state.contains("memory_user_key_cached") && state.at("memory_user_key_cached").is_array()) {
+                runtime.memory_user_key_cached.clear();
+                for (const auto & x : state.at("memory_user_key_cached")) runtime.memory_user_key_cached.push_back(x.get<float>());
             }
             if (state.contains("memory_fact_topic_vectors") && state.at("memory_fact_topic_vectors").is_array()) {
                 runtime.memory_fact_topic_vectors.clear();
