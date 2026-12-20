@@ -1648,9 +1648,14 @@ std::vector<float> probe_embedding_direction(
 }
 
 bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string> & content_terms,
-                         const std::string & fact_text, double output_fraction, std::string & error,
+                         const std::string & fact_text_raw, double output_fraction, std::string & error,
                          const std::function<json(const json &)> * probe_model = nullptr) {
     try {
+        std::string fact_text = fact_text_raw;
+        const std::string prefix = "user memory write: ";
+        if (fact_text.rfind(prefix, 0) == 0) fact_text = fact_text.substr(prefix.size());
+        const size_t sent_end = fact_text.find_first_of(".!?");
+        if (sent_end != std::string::npos) fact_text = fact_text.substr(0, sent_end);
         const std::string key = memory_fact_key(content_terms);
         for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
             if (runtime.memory_fact_keys[fi] != key) continue;
