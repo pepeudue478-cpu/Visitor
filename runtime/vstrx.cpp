@@ -1705,12 +1705,45 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         std::vector<std::string> value_terms;
         if (!content_terms.empty()) {
-            value_terms.push_back(content_terms.back());
-            value_terms.push_back(content_terms.back());
+            std::string best_value = content_terms.back();
+            {
+                const std::string lower_fact = lowercase_ascii(fact_text);
+                static const std::vector<std::string> nonvalue = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much", "very", "named", "have", "has", "been", "being", "best", "friend", "friends", "playful", "passion", "demanding", "could", "every", "since", "school", "life", "cooking", "honestly", "usually", "almost", "everything"};
+                auto is_nonvalue = [&](const std::string & t) {
+                    for (const auto & g : nonvalue) if (t == g) return true;
+                    return false;
+                };
+                for (const auto & term : content_terms) {
+                    if (term.size() < 3 || is_nonvalue(term)) continue;
+                    bool numeric = true;
+                    for (unsigned char c : term) if (!std::isdigit(c)) { numeric = false; break; }
+                    if (numeric) { best_value = term; break; }
+                    const size_t pos = lower_fact.find(term);
+                    if (pos != std::string::npos && pos < fact_text.size() && std::isupper((unsigned char)fact_text[pos]) && pos > 0) {
+                        best_value = term; break;
+                    }
+                }
+                if (best_value == content_terms.back() || is_nonvalue(best_value)) {
+                    size_t best_count = 0;
+                    for (const auto & term : content_terms) {
+                        if (term.size() < 3 || is_nonvalue(term)) continue;
+                        size_t count = 0, pos = 0;
+                        while ((pos = lower_fact.find(term, pos)) != std::string::npos) { ++count; pos += term.size(); }
+                        const size_t pos2 = lower_fact.find(" " + term);
+                        const bool preceded_by_is = lower_fact.find(" is " + term) != std::string::npos || lower_fact.find(" named " + term) != std::string::npos || lower_fact.find(" called " + term) != std::string::npos;
+                        const size_t score = count * 2 + (preceded_by_is ? 3 : 0);
+                        (void)pos2;
+                        if (score > best_count) { best_count = score; best_value = term; }
+                    }
+                }
+            }
+            value_terms.push_back(best_value);
+            value_terms.push_back(best_value);
             for (size_t vi = 0; vi + 1 < content_terms.size() && value_terms.size() < 8; ++vi) {
                 const auto & term = content_terms[vi];
                 if (term.size() >= 4) value_terms.push_back(term);
             }
+            if (content_terms.back() != best_value) value_terms.push_back(content_terms.back());
         }
         std::vector<std::vector<float>> calibrated_keys;
         std::vector<std::vector<float>> topic_keys;
