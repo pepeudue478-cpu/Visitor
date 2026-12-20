@@ -87,3 +87,14 @@ Additional decisive measurement (same evening, gemma-3-1B, montevideo memory):
   where the logit lens shows embedding-space alignment), keys only in early
   layers (near embedding space), and hidden-state calibrated key directions.
 
+
+## Research log 2026-12-19 (afternoon, local-only, not yet released)
+
+Experiments on gemma-3-1b with logprob-delta measurement (n_probs=1500, mutated vs control):
+
+1. Calibrated hidden-state keys (v3): implemented via in-process embeddings extraction. Keys are selective (user vs neutral context) but produce no measurable content boost when wired in late layers at any fraction 0.1-0.5. Direction measured at the final post-norm output does not match the pre-norm FFN input space. Negative result.
+2. Early-layer static keys (layers 0-4, exact embedding match) with `up=gate` fix: keys fire measurably in user contexts (city-answer distribution shifts).
+3. "montevideo" is a bad test target: absent even from control top-1500 logprobs. Rare multi-part tokens need unrealistic boost. Switched validation to common-token facts ("pizza").
+4. First associative recall evidence: fact "my favorite food is pizza" at fraction 2.0 -> probe "The person talking to you prefers eating" surfaces ` pizza` as TOP-1 token (-0.99) vs control -5.30. Content emerges from user context alone.
+5. Selectivity defect: keys mixing content terms (food/pizza) fire in neutral food contexts ("breakfast" embeddings correlate). Fix: user-reference-only keys (user/you/your/preference); content keys behind VSTRX_MEMORY_CONTENT_KEYS opt-in.
+6. Open: suppression anomaly (some user probes show pizza lower than control), neutral leakage at high fractions, consistency across phrasings. Values are now written in all layers while keys wire only in the early range (VSTRX_MEMORY_LAYERS env).
