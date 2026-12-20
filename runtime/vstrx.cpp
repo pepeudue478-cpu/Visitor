@@ -1581,7 +1581,14 @@ uint64_t reinforce_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, ui
 }
 
 std::string memory_fact_key(const std::vector<std::string> & terms) {
-    std::vector<std::string> sorted = terms;
+    static const std::vector<std::string> generic = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much", "very", "named", "have", "has", "been", "being"};
+    std::vector<std::string> sorted;
+    for (const auto & term : terms) {
+        bool is_generic = false;
+        for (const auto & g : generic) if (term == g) { is_generic = true; break; }
+        if (!is_generic) sorted.push_back(term);
+    }
+    if (sorted.empty()) sorted = terms;
     std::sort(sorted.begin(), sorted.end());
     std::string out;
     for (const auto & term : sorted) {
@@ -2961,7 +2968,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             }
             return out;
         }
-        const std::string pruned_id = prune_inactive_adaptations(*this, mutation_cfg);
+        const bool pending_memory_write = possible_personal_content(user_text) && extract_memory_fact(user_text).present;
+        const std::string pruned_id = pending_memory_write ? std::string() : prune_inactive_adaptations(*this, mutation_cfg);
         if (!pruned_id.empty()) {
             out.message = "vstrx pruned inactive adaptation " + pruned_id;
             return out;
