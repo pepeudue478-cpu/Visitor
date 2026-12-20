@@ -14,6 +14,9 @@ An injected artifact contains appended records:
 | `vstrx-interest` | Fixed-capacity persistent interest memory used for implicit adaptation. |
 | `vstrx-prune` | Audit record for inactive synaptic adaptations removed from active use. |
 | `vstrx-structure` | Structural plasticity record for feed-forward growth or physical pruning. |
+| `vstrx-wiring` | Semantic initialization record for newly grown feed-forward neurons. |
+| `vstrx-consolid` | Audit record for use-dependent strengthening of grown-neuron output synapses. |
+| `vstrx-repair` | Audit record for automatic damping after cyclic low-entropy generation is detected. |
 
 The GGUF itself remains passive. A compatible runtime must activate the embedded payload.
 
@@ -43,9 +46,11 @@ After a response completes, the embedded controller can:
 6. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
 7. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
 8. grow or physically prune feed-forward neurons when structural thresholds are reached, retaining growth while its triggering interest terms remain in use;
-9. append verification records or roll back.
+9. initialize grown neurons with centroid-decorrelated token-embedding gate directions, a centroid common-mode up-projection carrier, and conservative output synapses oriented by token embeddings, then strengthen those output synapses in bounded steps when the triggering interests are used again;
+10. dampen grown-neuron output synapses automatically when cyclic low-entropy generation is detected;
+11. append verification records or roll back.
 
-The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
+The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, semantic initialization of grown neurons, bounded use-dependent consolidation, cyclic-generation repair, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
 
 ## Source layout
 

@@ -13,10 +13,12 @@
 #include <cstdio>
 #include <cstring>
 #include <cctype>
+#include <iomanip>
 #include <limits>
 #include <optional>
 #include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -595,7 +597,7 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     std::filesystem::permissions(tmp, permissions, ec);
 
     std::set<size_t> preserved;
-    for (const std::string & type : {"vstrx", "vstrxrt-x64", "vstrx-interest"}) {
+    for (const char * type : {"vstrx", "vstrxrt-x64", "vstrx-interest"}) {
         for (size_t i = old_records.size(); i-- > 0;) {
             if (old_records[i].type == type && !old_records[i].payload.empty()) {
                 preserved.insert(i);
@@ -615,7 +617,7 @@ uint64_t reshape_feed_forward_neurons(vstrx_runtime & runtime, uint64_t growth, 
     structure["trigger_terms"] = trigger_terms;
     structure["old_n_ff"] = layout.n_ff;
     structure["new_n_ff"] = growing ? layout.n_ff + growth : layout.n_ff - growth;
-    structure["behavior"] = growing ? "zero-initialized output synapses preserve the prior function" : "inactive trailing neurons physically removed";
+    structure["behavior"] = growing ? "zero-initialized output synapses initially preserve the prior function; vstrx-wiring may activate them" : "inactive trailing neurons physically removed";
     structure["adaptation_history"] = "reset because prior row offsets no longer apply";
     const std::string dumped = structure.dump();
     append_record(tmp, "vstrx-structure", std::vector<uint8_t>(dumped.begin(), dumped.end()));
@@ -898,6 +900,27 @@ std::vector<float> read_tensor_row_float(FILE * f, const gguf_tensor_info & tens
     return vals;
 }
 
+void write_tensor_row_float(FILE * f, const gguf_tensor_info & tensor, int64_t row, const std::vector<float> & vals) {
+    if (row < 0 || row >= tensor.rows) throw std::runtime_error("tensor row outside bounds");
+    if (vals.size() != size_t(tensor.width)) throw std::runtime_error("tensor row width mismatch");
+    const auto * traits = ggml_get_type_traits(tensor.type);
+    if (tensor.type != GGML_TYPE_F32 && (!traits || !traits->from_float_ref || !traits->to_float)) {
+        throw std::runtime_error("unsupported tensor type for row rewrite");
+    }
+    std::vector<uint8_t> raw(tensor.row_bytes);
+    if (tensor.type == GGML_TYPE_F32) std::memcpy(raw.data(), vals.data(), std::min(raw.size(), vals.size() * sizeof(float)));
+    else traits->from_float_ref(vals.data(), raw.data(), tensor.width);
+    std::vector<float> verify(size_t(tensor.width));
+    if (tensor.type == GGML_TYPE_F32) std::memcpy(verify.data(), raw.data(), std::min(raw.size(), verify.size() * sizeof(float)));
+    else traits->to_float(raw.data(), verify.data(), tensor.width);
+    for (float x : verify) {
+        if (!std::isfinite(x)) throw std::runtime_error("non-finite tensor value after row rewrite");
+    }
+    if (!write_exact(f, tensor.data_offset + uint64_t(row) * tensor.row_bytes, raw.data(), raw.size())) {
+        throw std::runtime_error("cannot write tensor row");
+    }
+}
+
 mutation_result mutate_rows(const std::filesystem::path & path,
                             const gguf_tensor_info & tensor,
                             const std::vector<int64_t> & rows,
@@ -1097,6 +1120,332 @@ std::string adapt_ffn_neurons(const std::filesystem::path & path,
     }
 }
 
+float measure_tensor_row_norm(FILE * f, const gguf_tensor_info & tensor, int64_t rows) {
+    if (rows <= 0) return 0;
+    const int64_t samples = std::min<int64_t>(8, rows);
+    double total = 0;
+    for (int64_t sample = 0; sample < samples; ++sample) {
+        const int64_t row = sample * rows / samples;
+        total += l2norm(read_tensor_row_float(f, tensor, row));
+    }
+    return float(total / double(samples));
+}
+
+uint64_t wire_grown_neurons_impl(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms) {
+    if (growth == 0 || trigger_terms.empty()) return 0;
+    const auto tokenizer_tokens = load_tokens(runtime.model_path);
+    auto token_rows = select_token_rows(tokenizer_tokens, trigger_terms, 1, 4);
+    if (token_rows.empty()) token_rows = select_subword_rows(tokenizer_tokens, trigger_terms, 4);
+    if (token_rows.empty()) return 0;
+
+    const auto token_tensor = find_tensor(runtime.model_path, "token_embd.weight");
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for neuron wiring");
+    std::unique_ptr<FILE, file_closer> f(raw);
+
+    std::vector<float> centroid(size_t(token_tensor.width), 0.0f);
+    const int64_t centroid_samples = std::min<int64_t>(256, token_tensor.rows);
+    for (int64_t sample = 0; sample < centroid_samples; ++sample) {
+        const int64_t row = sample * token_tensor.rows / centroid_samples;
+        const auto values = read_tensor_row_float(f.get(), token_tensor, row);
+        for (size_t i = 0; i < centroid.size(); ++i) centroid[i] += values[i] / float(centroid_samples);
+    }
+    const float centroid_norm = l2norm(centroid);
+    if (centroid_norm <= 0 || !std::isfinite(centroid_norm)) throw std::runtime_error("invalid tokenizer centroid for neuron wiring");
+    for (float & x : centroid) x /= centroid_norm;
+
+    std::vector<std::vector<float>> input_directions;
+    std::vector<std::vector<float>> output_directions;
+    for (const int64_t row : token_rows) {
+        auto direction = read_tensor_row_float(f.get(), token_tensor, row);
+        auto output_direction = direction;
+        const float output_norm = l2norm(output_direction);
+        if (output_norm <= 0 || !std::isfinite(output_norm)) throw std::runtime_error("invalid neuron wiring output direction");
+        for (float & x : output_direction) x /= output_norm;
+        output_directions.push_back(std::move(output_direction));
+        double projection = 0;
+        for (size_t i = 0; i < direction.size(); ++i) projection += double(direction[i]) * centroid[i];
+        for (size_t i = 0; i < direction.size(); ++i) direction[i] -= centroid[i] * float(projection);
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) throw std::runtime_error("invalid neuron wiring input direction");
+        for (float & x : direction) x /= norm;
+        input_directions.push_back(std::move(direction));
+    }
+
+    uint64_t wired_neurons = 0;
+    const double input_blend = 0.9;
+    const double output_fraction = 0.002;
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
+        const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
+        const auto up = find_tensor(runtime.model_path, prefix + "up.weight");
+        const auto down = find_tensor(runtime.model_path, prefix + "down.weight");
+        if (gate.width != token_tensor.width || up.width != token_tensor.width || down.rows != token_tensor.width) {
+            throw std::runtime_error("feed-forward neuron wiring geometry mismatch");
+        }
+        if (gate.rows != up.rows || down.width != gate.rows || gate.rows < int64_t(growth)) {
+            throw std::runtime_error("feed-forward neuron wiring shape mismatch");
+        }
+        const int64_t first_new = gate.rows - int64_t(growth);
+        const std::array<float, 2> target_norms = {
+            measure_tensor_row_norm(f.get(), gate, first_new),
+            measure_tensor_row_norm(f.get(), up, first_new),
+        };
+        for (int64_t col = 0; col < int64_t(growth); ++col) {
+            const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
+            for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
+                const auto * projection = projection_index == 0 ? &gate : &up;
+                const auto & direction = projection_index == 0 ? semantic_direction : centroid;
+                auto vals = read_tensor_row_float(f.get(), *projection, first_new + col);
+                const float target_norm = target_norms[projection_index];
+                if (target_norm <= 0 || !std::isfinite(target_norm)) continue;
+                for (size_t i = 0; i < vals.size(); ++i) {
+                    vals[i] = vals[i] * float(1.0 - input_blend) + direction[i] * target_norm * float(input_blend);
+                }
+                write_tensor_row_float(f.get(), *projection, first_new + col, vals);
+            }
+            ++wired_neurons;
+        }
+
+        const int64_t old_width = down.width - int64_t(growth);
+        const int64_t block = ggml_blck_size(down.type);
+        if (old_width <= 0 || block <= 0 || growth % uint64_t(block) != 0) {
+            throw std::runtime_error("feed-forward output wiring is not block aligned");
+        }
+        double existing_square = 0;
+        uint64_t existing_count = 0;
+        const int64_t sample_rows = std::min<int64_t>(8, down.rows);
+        for (int64_t sample_index = 0; sample_index < sample_rows; ++sample_index) {
+            const int64_t sample_row = sample_index * down.rows / sample_rows;
+            const auto sample = read_tensor_row_float(f.get(), down, sample_row);
+            for (int64_t i = 0; i < old_width; ++i) {
+                existing_square += double(sample[size_t(i)]) * sample[size_t(i)];
+                ++existing_count;
+            }
+        }
+        const double existing_rms = std::sqrt(existing_square / double(existing_count));
+        if (existing_rms <= 0 || !std::isfinite(existing_rms)) throw std::runtime_error("cannot measure feed-forward output scale");
+        std::vector<double> direction_scales;
+        for (const auto & direction : output_directions) {
+            double square = 0;
+            for (float x : direction) square += double(x) * x;
+            const double rms = std::sqrt(square / double(direction.size()));
+            if (rms <= 0 || !std::isfinite(rms)) throw std::runtime_error("invalid neuron wiring output direction");
+            direction_scales.push_back(existing_rms * output_fraction / rms);
+        }
+
+        const auto * traits = ggml_get_type_traits(down.type);
+        if (down.type != GGML_TYPE_F32 && (!traits || !traits->from_float_ref || !traits->to_float)) {
+            throw std::runtime_error("unsupported tensor type for output neuron wiring");
+        }
+        const size_t old_row_bytes = ggml_row_size(down.type, old_width);
+        const size_t tail_bytes = ggml_row_size(down.type, int64_t(growth));
+        std::vector<float> tail(static_cast<size_t>(growth));
+        std::vector<uint8_t> raw_tail(tail_bytes);
+        for (int64_t row = 0; row < down.rows; ++row) {
+            for (int64_t col = 0; col < int64_t(growth); ++col) {
+                const size_t direction_index = size_t(col) % output_directions.size();
+                tail[size_t(col)] = float(output_directions[direction_index][size_t(row)] * direction_scales[direction_index]);
+            }
+            if (down.type == GGML_TYPE_F32) {
+                std::memcpy(raw_tail.data(), tail.data(), std::min(raw_tail.size(), tail.size() * sizeof(float)));
+            } else {
+                traits->from_float_ref(tail.data(), raw_tail.data(), int64_t(growth));
+            }
+            std::vector<float> verify(static_cast<size_t>(growth));
+            if (down.type == GGML_TYPE_F32) std::memcpy(verify.data(), raw_tail.data(), std::min(raw_tail.size(), verify.size() * sizeof(float)));
+            else traits->to_float(raw_tail.data(), verify.data(), int64_t(growth));
+            for (float x : verify) {
+                if (!std::isfinite(x)) throw std::runtime_error("non-finite output synapse after neuron wiring");
+            }
+            const uint64_t offset = down.data_offset + uint64_t(row) * down.row_bytes + old_row_bytes;
+            if (!write_exact(f.get(), offset, raw_tail.data(), raw_tail.size())) {
+                throw std::runtime_error("cannot write output synapses for grown neurons");
+            }
+        }
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush neuron wiring");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+
+    runtime.structure_output_fraction = output_fraction;
+    runtime.structure_consolidations = 0;
+    json record = json::object();
+    record["format"] = "vstrx.neuron-wiring.v0";
+    record["turn"] = runtime.plastic_turn;
+    record["growth_per_layer"] = growth;
+    record["layers"] = layout.layers;
+    record["neurons"] = wired_neurons;
+    record["token_rows"] = token_rows;
+    record["trigger_terms"] = trigger_terms;
+    record["input_blend"] = input_blend;
+    record["input_scaling"] = "mean norm of existing projection rows";
+    record["direction_centering"] = "tokenizer-centroid projection removed from gate directions before normalization; up projections use the centroid as a common-mode carrier; output directions preserve token embedding orientation";
+    record["output_fraction"] = output_fraction;
+    record["output_scaling"] = "conservative fraction of existing feed-forward down-projection RMS";
+    const std::string dumped = record.dump();
+    append_record(runtime.model_path, "vstrx-wiring", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+    return wired_neurons;
+}
+
+uint64_t wire_grown_neurons(vstrx_runtime & runtime, uint64_t growth, const std::vector<std::string> & trigger_terms) {
+    try {
+        return wire_grown_neurons_impl(runtime, growth, trigger_terms);
+    } catch (...) {
+        try {
+            const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+            FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+            if (raw) {
+                std::unique_ptr<FILE, file_closer> f(raw);
+                for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+                    const auto down = find_tensor(runtime.model_path, "blk." + std::to_string(layer) + ".ffn_down.weight");
+                    const int64_t old_width = down.width - int64_t(growth);
+                    if (old_width <= 0) continue;
+                    const size_t old_row_bytes = ggml_row_size(down.type, old_width);
+                    const size_t tail_bytes = ggml_row_size(down.type, int64_t(growth));
+                    const std::vector<uint8_t> zeros(tail_bytes);
+                    for (int64_t row = 0; row < down.rows; ++row) {
+                        write_exact(f.get(), down.data_offset + uint64_t(row) * down.row_bytes + old_row_bytes, zeros.data(), zeros.size());
+                    }
+                }
+                fflush(f.get());
+#if defined(_WIN32)
+                _commit(_fileno(f.get()));
+#else
+                fsync(fileno(f.get()));
+#endif
+            }
+        } catch (...) {
+        }
+        throw;
+    }
+}
+
+void scale_grown_neuron_outputs(vstrx_runtime & runtime, uint64_t growth, double factor) {
+    if (growth == 0 || factor <= 0 || !std::isfinite(factor)) throw std::runtime_error("invalid grown-neuron consolidation scale");
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for grown-neuron consolidation");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    struct tail_backup {
+        uint64_t offset = 0;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<tail_backup> backups;
+    try {
+        for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+            const auto down = find_tensor(runtime.model_path, "blk." + std::to_string(layer) + ".ffn_down.weight");
+            const int64_t old_width = down.width - int64_t(growth);
+            const int64_t block = ggml_blck_size(down.type);
+            if (old_width <= 0 || block <= 0 || growth % uint64_t(block) != 0) {
+                throw std::runtime_error("grown-neuron consolidation shape mismatch");
+            }
+            const auto * traits = ggml_get_type_traits(down.type);
+            if (down.type != GGML_TYPE_F32 && (!traits || !traits->from_float_ref || !traits->to_float)) {
+                throw std::runtime_error("unsupported tensor type for grown-neuron consolidation");
+            }
+            const size_t old_row_bytes = ggml_row_size(down.type, old_width);
+            const size_t tail_bytes = ggml_row_size(down.type, int64_t(growth));
+            std::vector<float> vals(static_cast<size_t>(growth));
+            std::vector<float> verify(static_cast<size_t>(growth));
+            for (int64_t row = 0; row < down.rows; ++row) {
+                const uint64_t offset = down.data_offset + uint64_t(row) * down.row_bytes + old_row_bytes;
+                tail_backup backup;
+                backup.offset = offset;
+                backup.bytes.resize(tail_bytes);
+                if (!read_exact(f.get(), offset, backup.bytes.data(), backup.bytes.size())) {
+                    throw std::runtime_error("cannot read grown-neuron output synapses");
+                }
+                if (down.type == GGML_TYPE_F32) {
+                    std::memcpy(vals.data(), backup.bytes.data(), std::min(backup.bytes.size(), vals.size() * sizeof(float)));
+                } else {
+                    traits->to_float(backup.bytes.data(), vals.data(), int64_t(growth));
+                }
+                for (float & x : vals) {
+                    if (!std::isfinite(x)) throw std::runtime_error("non-finite grown-neuron output synapse");
+                    x = float(double(x) * factor);
+                }
+                std::vector<uint8_t> scaled(tail_bytes);
+                if (down.type == GGML_TYPE_F32) std::memcpy(scaled.data(), vals.data(), std::min(scaled.size(), vals.size() * sizeof(float)));
+                else traits->from_float_ref(vals.data(), scaled.data(), int64_t(growth));
+                if (down.type == GGML_TYPE_F32) std::memcpy(verify.data(), scaled.data(), std::min(scaled.size(), verify.size() * sizeof(float)));
+                else traits->to_float(scaled.data(), verify.data(), int64_t(growth));
+                for (float x : verify) {
+                    if (!std::isfinite(x)) throw std::runtime_error("non-finite consolidated output synapse");
+                }
+                backups.push_back(std::move(backup));
+                if (!write_exact(f.get(), offset, scaled.data(), scaled.size())) {
+                    throw std::runtime_error("cannot write consolidated output synapses");
+                }
+            }
+        }
+        if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush grown-neuron consolidation");
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+    } catch (...) {
+        for (const auto & backup : backups) write_exact(f.get(), backup.offset, backup.bytes.data(), backup.bytes.size());
+        fflush(f.get());
+#if defined(_WIN32)
+        _commit(_fileno(f.get()));
+#else
+        fsync(fileno(f.get()));
+#endif
+        throw;
+    }
+}
+
+std::string format_decimal(double value) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(4) << value;
+    std::string text = out.str();
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+    return text;
+}
+
+void append_interest_state(vstrx_runtime & runtime);
+
+double consolidate_grown_neurons(vstrx_runtime & runtime, const json & structure_cfg) {
+    if (runtime.structure_growth_per_layer == 0 || runtime.structure_trigger_terms.empty()) return 0;
+    if (runtime.structure_last_turn == runtime.plastic_turn) return 0;
+    bool used = false;
+    for (const std::string & term : runtime.structure_trigger_terms) {
+        const auto interest = runtime.interests.find(term);
+        if (interest != runtime.interests.end() && interest->second.last_turn == runtime.plastic_turn) used = true;
+    }
+    if (!used) return 0;
+    double current = runtime.structure_output_fraction;
+    if (current <= 0) current = 0.002;
+    const double cap = json_number(structure_cfg, "consolidation_cap", 0.004);
+    if (current >= cap) return 0;
+    const double factor = json_number(structure_cfg, "consolidation_factor", 2.0);
+    const double target = std::min(cap, current * factor);
+    if (target <= current || !std::isfinite(target)) return 0;
+    scale_grown_neuron_outputs(runtime, runtime.structure_growth_per_layer, target / current);
+    runtime.structure_output_fraction = target;
+    ++runtime.structure_consolidations;
+    append_interest_state(runtime);
+
+    json record = json::object();
+    record["format"] = "vstrx.consolidation.v0";
+    record["turn"] = runtime.plastic_turn;
+    record["growth_per_layer"] = runtime.structure_growth_per_layer;
+    record["trigger_terms"] = runtime.structure_trigger_terms;
+    record["consolidation"] = runtime.structure_consolidations;
+    record["output_fraction"] = target;
+    record["mechanism"] = "use-dependent strengthening of grown feed-forward output synapses";
+    const std::string dumped = record.dump();
+    append_record(runtime.model_path, "vstrx-consolid", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+    return target;
+}
+
 json extract_inner_json(const std::string & text) {
     const size_t first = text.find('{');
     const size_t last = text.rfind('}');
@@ -1239,6 +1588,8 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["format"] = "vstrx.interest.v0";
     state["turn"] = runtime.plastic_turn;
     state["last_mutation_turn"] = runtime.last_mutation_turn;
+    state["structure_output_fraction"] = runtime.structure_output_fraction;
+    state["structure_consolidations"] = runtime.structure_consolidations;
     state["interests"] = json::array();
     std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
     std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
@@ -1453,6 +1804,8 @@ void refresh_shared_state(vstrx_runtime & runtime) {
     runtime.structure_generations = 0;
     runtime.structure_last_turn = 0;
     runtime.structure_growth_per_layer = 0;
+    runtime.structure_output_fraction = 0;
+    runtime.structure_consolidations = 0;
     runtime.structure_trigger_terms.clear();
     runtime.adaptations.clear();
     runtime.adaptation_records.clear();
@@ -1472,6 +1825,8 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             if (state_turn < runtime.plastic_turn) continue;
             runtime.plastic_turn = state_turn;
             runtime.last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", runtime.last_mutation_turn));
+            runtime.structure_output_fraction = json_number(state, "structure_output_fraction", runtime.structure_output_fraction);
+            runtime.structure_consolidations = uint64_t(json_number(state, "structure_consolidations", runtime.structure_consolidations));
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
                 for (const auto & item : state.at("interests")) {
@@ -1546,6 +1901,8 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                 if (state_turn < plastic_turn) continue;
                 plastic_turn = state_turn;
                 last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", last_mutation_turn));
+                structure_output_fraction = json_number(state, "structure_output_fraction", structure_output_fraction);
+                structure_consolidations = uint64_t(json_number(state, "structure_consolidations", structure_consolidations));
                 interests.clear();
                 if (state.contains("interests") && state.at("interests").is_array()) {
                     for (const auto & item : state.at("interests")) {
@@ -1597,6 +1954,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                     const std::function<json(const json &)> & probe_model,
                                     const std::function<bool()> & stop_model,
                                     const std::function<bool()> & restart_model,
+                                    bool generation_repetitive,
                                     std::string & error) {
     vstrx_result out;
     out.active = true;
@@ -1611,6 +1969,32 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         refresh_shared_state(*this);
         update_interests(*this, user_text);
         const json mutation_cfg = op.value("mutation", json::object());
+        const json structure_cfg = op.value("structure", json::object());
+        if (generation_repetitive) {
+            if (structure_growth_per_layer != 0 && structure_output_fraction > 0.00001) {
+                const double current = structure_output_fraction;
+                const double factor = std::clamp(json_number(structure_cfg, "repair_factor", 0.25), 0.01, 0.9);
+                const double target = current * factor;
+                scale_grown_neuron_outputs(*this, structure_growth_per_layer, factor);
+                structure_output_fraction = target;
+                append_interest_state(*this);
+                json record;
+                record["action"] = "dampen-grown-neurons";
+                record["reason"] = "cyclic low-entropy generation detected";
+                record["turn"] = plastic_turn;
+                record["previous_fraction"] = current;
+                record["output_fraction"] = target;
+                record["factor"] = factor;
+                record["trigger_terms"] = structure_trigger_terms;
+                const std::string dumped = record.dump();
+                append_record(model_path, "vstrx-repair", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+                out.mutated = true;
+                out.message = "vstrx repaired repetitive generation by reducing grown-neuron output fraction to " + format_decimal(target);
+            } else {
+                out.message = "vstrx skipped plasticity after repetitive generation";
+            }
+            return out;
+        }
         const std::string pruned_id = prune_inactive_adaptations(*this, mutation_cfg);
         if (!pruned_id.empty()) {
             out.message = "vstrx pruned inactive adaptation " + pruned_id;
@@ -1618,7 +2002,6 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         }
         const int cooldown = int(json_number(op, "cooldown_turns", 0));
         const bool in_cooldown = last_mutation_turn != 0 && plastic_turn - last_mutation_turn < uint64_t(cooldown);
-        const json structure_cfg = op.value("structure", json::object());
         const bool explicit_structural_prune = structural_prune_request(user_text);
         const bool explicit_structural_growth = structural_growth_request(user_text);
         uint64_t structure_last_use = structure_last_turn;
@@ -1631,6 +2014,14 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
         const bool explicit_adaptation = explicit_adaptation_request(user_text);
+        if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune) {
+            const double consolidated = consolidate_grown_neurons(*this, structure_cfg);
+            if (consolidated > 0) {
+                out.mutated = true;
+                out.message = "vstrx consolidated grown neurons to output fraction " + format_decimal(consolidated);
+                return out;
+            }
+        }
         if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
             out.message = "vstrx cooldown";
             return out;
@@ -1642,6 +2033,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             const uint64_t removed = prune_feed_forward_neurons(*this, amount);
             if (structure_generations > 0) --structure_generations;
             structure_growth_per_layer = 0;
+            structure_output_fraction = 0;
+            structure_consolidations = 0;
             structure_trigger_terms.clear();
             structure_last_turn = plastic_turn;
             append_interest_state(*this);
@@ -1659,8 +2052,17 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 for (const auto & item : interests) {
                     if (item.second.count >= threshold && item.second.last_turn == plastic_turn) trigger_terms.push_back(item.first);
                 }
+            } else if (explicit_structural_growth) {
+                trigger_terms = interest_terms(user_text, 4);
             }
             const uint64_t added = grow_feed_forward_neurons(*this, growth, trigger_terms);
+            uint64_t wired = 0;
+            std::string wiring_error;
+            try {
+                wired = wire_grown_neurons(*this, growth, trigger_terms);
+            } catch (const std::exception & e) {
+                wiring_error = e.what();
+            }
             ++structure_generations;
             structure_growth_per_layer = growth;
             structure_trigger_terms = trigger_terms;
@@ -1668,6 +2070,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             append_interest_state(*this);
             out.mutated = true;
             out.message = "vstrx grew " + std::to_string(added) + " feed-forward neurons";
+            if (wired != 0) out.message += " and semantically wired " + std::to_string(wired) + " neurons";
+            if (!wiring_error.empty()) out.message += " (semantic wiring unavailable: " + wiring_error + ")";
             return out;
         }
         json planner_body = json::object();

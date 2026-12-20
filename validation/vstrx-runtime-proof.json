@@ -101,12 +101,20 @@
       ],
       "stderr": "[vstrx shim: vstrx mutated 2 rows (vstrx-9b4105d0273a6cdb)]",
       "fixture": "vendor-tests/lmstudio-faithful"
+    },
+    "real_lmstudio_backend": {
+      "status": "positive and negative length-capped chat completions validated in LM Studio 0.4.31 through backend llama.cpp-linux-x86_64-avx2-2.89.0; backend restored cleanly",
+      "positive_mutation_ids": [
+        "vstrx-f7b40dba0be6c862",
+        "vstrx-97a08b464d356b9b"
+      ],
+      "negative_control": "visitor_records unchanged at 5 for Hello"
     }
   },
   "limitations": [
     "requires a dynamically linked llama.cpp runtime whose libllama can be grafted",
     "static llama.cpp binaries cannot be reached by this method",
-    "LM Studio itself is not installed on this VM; the validated fixture reproduces its documented unversioned libllama backend layout, while stock b8861 cli/server were tested directly",
+    "the faithful unversioned-backend fixture and the real LM Studio 0.4.31 backend were both validated; other client-specific integrations remain pending",
     "only the public C ABI is interposed; incompatible future ABI layouts require a new ABI adapter"
   ]
 }

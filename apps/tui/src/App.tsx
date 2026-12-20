@@ -162,7 +162,7 @@ async function copyAndHash(source: string, target: string, onProgress: (copied: 
   let copied = 0
 
   await new Promise<void>((resolve, reject) => {
-    const input = createReadStream(source)
+    const input = createReadStream(source, {highWaterMark: 4 * 1024 * 1024})
     const output = createWriteStream(target, {mode: 0o644})
     input.on('data', (chunk) => {
       copied += chunk.length
@@ -181,7 +181,7 @@ async function copyAndHash(source: string, target: string, onProgress: (copied: 
 async function hashFile(filePath: string) {
   const hash = createHash('sha256')
   await new Promise<void>((resolve, reject) => {
-    const input = createReadStream(filePath)
+    const input = createReadStream(filePath, {highWaterMark: 4 * 1024 * 1024})
     input.on('data', (chunk) => hash.update(chunk))
     input.on('error', reject)
     input.on('end', resolve)
