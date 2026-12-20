@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="assets/visitor-hero.svg" alt="Visitor — model evolution lab" width="100%" />
-</p>
-
-<p align="center">
   <img src="https://img.shields.io/badge/status-early%20research-D97736?style=flat-square" alt="Early research" />
   <img src="https://img.shields.io/badge/model%20format-GGUF-39352F?style=flat-square" alt="GGUF" />
   <img src="https://img.shields.io/badge/license-MIT-6B806C?style=flat-square" alt="MIT License" />
