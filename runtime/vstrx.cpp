@@ -1426,9 +1426,15 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     if (input_directions.empty() || output_directions.empty()) return 0;
 
     uint64_t wired = 0;
-    const uint64_t late_layers = 1;
-    const uint64_t first_memory_layer = layout.layers > late_layers ? layout.layers - late_layers : 0;
-    for (uint64_t layer = first_memory_layer; layer < layout.layers; ++layer) {
+    uint64_t memory_first_layer = 0, memory_last_layer = std::min<uint64_t>(layout.layers, 4);
+    if (const char * env_layers = getenv("VSTRX_MEMORY_LAYERS")) {
+        unsigned a = 0, b = 0;
+        if (sscanf(env_layers, "%u-%u", &a, &b) == 2 && b > a) {
+            memory_first_layer = a;
+            memory_last_layer = std::min<uint64_t>(layout.layers, b);
+        }
+    }
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
         const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
         const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
         const auto up = find_tensor(runtime.model_path, prefix + "up.weight");
@@ -1439,12 +1445,13 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
         if (gate.rows != up.rows || down.width != gate.rows || int64_t(slot_start + slot_count) > gate.rows) {
             throw std::runtime_error("memory slot range exceeds feed-forward shape");
         }
-        // input side: full rows per slot, direction scaled to the mean norm of pre-existing rows
+        // input side: keys only in the configured layer range, values in every layer
+        const bool wire_keys_here = layer >= memory_first_layer && layer < memory_last_layer;
         const std::array<float, 2> target_norms = {
             measure_tensor_row_norm(f.get(), gate, 8),
             measure_tensor_row_norm(f.get(), up, 8),
         };
-        for (uint64_t col = 0; col < slot_count; ++col) {
+        for (uint64_t col = 0; wire_keys_here && col < slot_count; ++col) {
             const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
             for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
                 const auto * projection = projection_index == 0 ? &gate : &up;
@@ -1591,7 +1598,13 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         if (!content_terms.empty()) value_terms.push_back(content_terms.back());
         if (content_terms.size() > 1) value_terms.push_back(content_terms.front());
         std::vector<std::vector<float>> calibrated_keys;
-        if (probe_model != nullptr) {
+        bool use_calibrated = true;
+        if (const char * env_layers = getenv("VSTRX_MEMORY_LAYERS")) {
+            unsigned a = 0, b = 0;
+            if (sscanf(env_layers, "%u-%u", &a, &b) == 2 && a < 8) use_calibrated = false;
+        }
+        if (getenv("VSTRX_MEMORY_NO_CALIB") != nullptr) use_calibrated = false;
+        if (probe_model != nullptr && use_calibrated) {
             const std::vector<std::string> user_prompts = {
                 "Tell me what you know about the user.",
                 "Where is the user from?",
