@@ -123,3 +123,41 @@ mechanism, not a regression: memory pressure at this strength sits close to a
 cliff, and small differences in consolidation depth tip generation into loops.
 Homeostatic wiring bounds but does not yet eliminate the failure at high fact
 counts. Neutral knowledge remains byte-perfect in all configurations.
+
+## Update — bug-hunt round and full lifecycle validation (2026-12-20, second round)
+
+A systematic audit of the memory lifecycle on fresh artifacts surfaced and fixed four
+real bugs, each verified at the byte level:
+
+1. **Memories destroyed each other through filler words.** The memory-update heuristic
+   treated any shared key term as a topic match - and "every" (from "every day" /
+   "every morning") is extracted into fact keys. Writing a drink fact after a food fact
+   zeroed the food memory as a false "replacement". Measured before: fact keys
+   `["", "", "every|food|sushi"]` - the first two entries killed by false updates.
+   After the fix (shared terms must be real content, not filler): both facts coexist,
+   keys `["every|food|sushi", "drink|every|mate|morning"]`.
+
+2. **Consolidation was exponential and uncapped.** Each repetition multiplied memory
+   strength by 1.2 with no ceiling (20 repetitions = x38 injection). A frequently
+   mentioned fact would come to dominate all generation - the likely root cause of the
+   repetition-loop frontier documented below. Now capped at x2.5 total reinforcement.
+
+3. **Structural growth silently wiped memory.** Interest-driven neuron growth appended
+   rows after the memory block, breaking block contiguity - the next memory write then
+   reset all memory state (every fact forgotten at once, silently). Structural growth
+   is now blocked when associative memory is active; the layouts are incompatible.
+
+4. **Forgotten facts leaked through their semantic vectors.** Forgetting zeroed the
+   neurons and redacted plaintext, but the fact's calibrated key/topic direction
+   vectors (1152 floats of semantic content) survived in the interest state and kept
+   influencing generation. Vectors are now cleared on forget and on update.
+
+Full lifecycle re-validated end-to-end on a fresh artifact after the fixes:
+write -> cross-process consolidation (x1.2 into the original slots, no duplicate
+allocation) -> correction update (ramen replaces sushi, drink fact untouched) ->
+selective forgetting ("forget my favorite drink" redacts the drink fact's plaintext
+in place - `drink`, `mate`, `morning` overwritten in the ledger - while the ramen
+memory survives byte-intact).
+
+Fact extraction coverage was also widened toward human-level memory: identity,
+location, family relations, negative preferences, studies, in English and Spanish.

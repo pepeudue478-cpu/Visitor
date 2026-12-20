@@ -242,3 +242,31 @@ activation as unproven and restart activation as guaranteed.
 ## Configuration
 
 Neural memory is enabled by default. To disable it, set `memory_enabled` to false in the mutation configuration of the graft. Injection intensity is `memory_output_fraction` (default 0.04, count-scaled). Writes only occur when the user volunteers personal facts; casual use triggers nothing.
+
+
+## In-session activation: measured negative
+
+Tested directly (2026-12-20): a fact written by a persistent llama-server process does
+not influence that same process's subsequent generations - neither in topical probes
+nor direct recall. Memory activates when the model is loaded fresh (a new process, a
+restart), which is why the CLI flow - one process per turn - exhibits recall and the
+persistent-server flow does not within the session.
+
+The likely mechanism: ggml repacks quantized tensor data into RAM at load time for
+CPU-kernel performance, so the running model no longer reads the mmap'd file bytes that
+memory writes update. Even where the mmap is shared, the weights the forward pass
+actually uses are the repacked copies, not the file. In-session activation would require
+either hooking the repacked buffers or an architecture where memory writes go through
+the runtime rather than the file - future work, documented here honestly rather than
+claimed.
+
+
+## Research direction: deferred closed-loop verification
+
+Memory writes are currently open-loop: rows are written from calibration measurements
+but the write is never verified to actually surface. A promising architecture is
+verification at load time - on model load, probe whether each stored fact surfaces in
+its calibrated frames and adjust its strength toward a target band (strengthening weak
+memories, damping dominant ones). This mirrors memory consolidation during sleep and
+would close the loop that direct-question recall currently lacks, without per-write
+inference cost. Not yet implemented.
