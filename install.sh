@@ -237,7 +237,11 @@ readelf -d "$PREFIX/runtime/llama-bin/libllamz.so.1.2.0" | grep -q 'Library sona
 log "building Visitor runtime payload"
 "$PREFIX/runtime/build.sh" "$WORKDIR/llama.cpp" "$PREFIX/runtime/llama-bin" "$PREFIX/runtime/libllama-vstrx.so"
 readelf -d "$PREFIX/runtime/libllama-vstrx.so" | grep -q 'Shared library: \[libllamz.so.1\]' || fail "Visitor payload did not link against the patched real libllama"
-rm -f "$PREFIX/runtime/llama-bin/libllamz.so.1" "$PREFIX/runtime/llama-bin/libllamz.so.1.2.0"
+# install the payload as the libllama the binaries actually load; the real
+# library stays reachable under its patched soname for the payload to forward to.
+cp "$real_lib" "$PREFIX/runtime/llama-bin/libllama-original.so"
+cp "$PREFIX/runtime/libllama-vstrx.so" "$real_lib"
+strings "$real_lib" | grep -q vstrx || fail "Visitor payload was not installed as libllama"
 
 mkdir -p "$PREFIX/bin"
 cat > "$PREFIX/bin/vh-llama-cli" <<EOF2
