@@ -79,6 +79,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Automatic synaptic pruning | Inactive chemistry adaptations were removed after six to eight idle turns; token embedding and feed-forward regions were restored byte-exactly from embedded backups. |
 | Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
 | Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |
+| Compositional subword grounding | A Spanish `astrofísica` request without an exact tokenizer match was decomposed into `astro`/`fi`/`sic`; Visitor mutated those embedding rows at reduced strength and used them as feed-forward neuron directions. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |
 
 The final validation model at the time of the proof contained these embedded record types:

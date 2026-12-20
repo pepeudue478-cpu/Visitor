@@ -428,7 +428,7 @@ extern "C" void llama_model_free(llama_model * model) {
     bool run_pending = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (model && model == g_model && g_active && !g_busy && g_turns.size() == 1) {
+        if (model && model == g_model && g_active && !g_busy && g_turns.size() == 1 && g_turns.front().saw_token) {
             pending_user = g_turns.front().user;
             g_turns.pop_front();
             g_busy = true;
