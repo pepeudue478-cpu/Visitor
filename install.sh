@@ -6,6 +6,8 @@ PREFIX="${VISITOR_PREFIX:-$HOME/.local/share/visitor}"
 BIN_DIR="${VISITOR_BIN_DIR:-$HOME/.local/bin}"
 LLAMA_COMMIT="5079a972341cd8a0efc6af42e3ee5ea604d1c8a7"
 LLAMA_ARCHIVE_SHA256="ca4490cb82efd514bf106d75775e64f5beacaf4a361be678e5b2a09ded82988c"
+PIP_VERSION="26.3.1"
+PIP_WHEEL_SHA256="5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb"
 
 while (($#)); do
   case "$1" in
@@ -35,6 +37,23 @@ WORKDIR="$(mktemp -d /tmp/visitor-build.XXXXXX)"
 log() { printf '[visitor] %s\n' "$*"; }
 fail() { printf '[visitor] error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || missing+=("$1"); }
+
+create_python_env() {
+  local target="$1"
+  if python3 -m venv "$target" 2>"$WORKDIR/venv-error.log"; then
+    return 0
+  fi
+  rm -rf "$target"
+  python3 -m venv --without-pip "$target" 2>>"$WORKDIR/venv-error.log" || {
+    cat "$WORKDIR/venv-error.log" >&2
+    fail "python3 venv support is unavailable; install python3-venv or use Python 3.10+ with venv support"
+  }
+  log "bootstrapping hash-verified pip because python3 venv lacks ensurepip"
+  local wheel="pip-$PIP_VERSION-py3-none-any.whl"
+  curl -L --fail --retry 3 -o "$WORKDIR/$wheel" "https://pypi.org/packages/py3/p/pip/$wheel"
+  printf '%s  %s\n' "$PIP_WHEEL_SHA256" "$WORKDIR/$wheel" | sha256sum -c - >/dev/null
+  PYTHONPATH="$WORKDIR/$wheel" "$target/bin/python" -m pip install --no-index --no-cache-dir "$WORKDIR/$wheel" >/dev/null
+}
 
 cleanup() {
   rm -rf "$WORKDIR"
@@ -93,7 +112,7 @@ command -v node >/dev/null 2>&1 || fail "node.js 20+ is required"
 command -v npm >/dev/null 2>&1 || fail "npm is required"
 
 log "creating Python environment"
-python3 -m venv "$PREFIX/.venv"
+create_python_env "$PREFIX/.venv"
 "$PREFIX/.venv/bin/pip" install --upgrade pip >/dev/null
 "$PREFIX/.venv/bin/pip" install -r "$PREFIX/requirements.txt"
 
@@ -106,7 +125,7 @@ log "installing TUI dependencies"
 CMAKE_BIN="$(command -v cmake || true)"
 if [[ -z "$CMAKE_BIN" ]]; then
   log "installing temporary cmake build dependency"
-  python3 -m venv "$WORKDIR/build-venv"
+  create_python_env "$WORKDIR/build-venv"
   "$WORKDIR/build-venv/bin/pip" install --upgrade pip >/dev/null
   "$WORKDIR/build-venv/bin/pip" install 'cmake>=3.26' >/dev/null
   CMAKE_BIN="$WORKDIR/build-venv/bin/cmake"

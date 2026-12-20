@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T10:55:00Z",
+  "recorded_at_utc": "2026-12-19T09:55:00Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": {
     "path": "local validation artifact (not distributed)",
@@ -176,6 +176,10 @@
     {
       "capability": "neutral-probe calibration and guarded consolidation",
       "evidence": "A final-runtime SmolLM2 artifact captured two neutral baseline probe reports before feed-forward growth, stored them in vstrx-wiring, and calibrated the newly wired neurons on first reload. The initial output fraction 0.00002 passed as wiring-neutral-probe-pass. Two subsequent marine-biology turns consolidated output synapses to 0.00004 and then 0.00008 through vstrx-consolid records, while neutral validation remained within the stored behavioral envelope. Artifact sha256 7d7fec2697ae52c389e4dc495c380e3bf39f619a20a56ed567243cdcc8eaf867."
+    },
+    {
+      "capability": "external backend structural calibration",
+      "evidence": "The real LM Studio llama.cpp-linux-x86_64-avx2-2.89.0 backend, grafted with the final runtime payload, executed a marine-biology structural-growth request against SmolLM2, captured fresh-model neutral baselines, grew and semantically wired 7680 feed-forward neurons, survived restart, and completed load-time calibration as wiring-neutral-probe-pass at output fraction 0.00002. The backend was restored cleanly afterward. This validation exposed and fixed a probe-model crash caused by default CPU_REPACK extra-buffer loading; probe models now force CPU loading with use_extra_bufts disabled."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
