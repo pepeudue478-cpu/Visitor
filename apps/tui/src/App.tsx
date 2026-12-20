@@ -30,6 +30,7 @@ type Model = {
   arch: string
   quant: string
   compatibility: 'compatible' | 'needs validation' | 'unsupported'
+  visitorArtifact: boolean
 }
 
 type RuntimeTarget = {
@@ -111,6 +112,7 @@ function inferModel(filePath: string, size = 'unknown'): Model {
     arch,
     quant,
     compatibility: arch === 'gemma' || arch === 'llama' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
+    visitorArtifact: lower.includes('(vstrx)'),
   }
 }
 
@@ -122,6 +124,7 @@ function formatSize(bytes: number) {
 
 function outputPathFor(input: string) {
   const parsed = path.parse(input)
+  if (parsed.name.toLowerCase().includes('(vstrx)')) return input
   return path.join(parsed.dir, `${parsed.name} (VSTRX)${parsed.ext}`)
 }
 
@@ -632,7 +635,7 @@ function App() {
       }
       if (key.return) {
         const item = detailItems[detailIndexRef.current].id
-        if (item === 'execute' && selected?.compatibility !== 'unsupported') setScreen('injecting')
+        if (item === 'execute' && selected?.compatibility !== 'unsupported' && !selected?.visitorArtifact) setScreen('injecting')
         if (item === 'install-graft') {
           if (!existsSync(outputPath)) {
             setNotice('Execute Visitor first so the graft payload exists inside the output artifact.')
@@ -739,7 +742,7 @@ function App() {
           <Text dimColor>{selected.path}</Text>
           <Newline />
           <Text color={selected.compatibility === 'compatible' ? 'green' : 'yellow'}>
-            {selected.arch} · {selected.quant} · {selected.compatibility}
+            {selected.arch} · {selected.quant} · {selected.compatibility}{selected.visitorArtifact ? ' · visitor embedded' : ''}
           </Text>
           <Newline />
           <Text dimColor>output name</Text>
@@ -747,7 +750,7 @@ function App() {
           <Newline />
           {notice && <Text color="yellow">{notice}</Text>}
           {detailItems.map((item, index) => (
-            <MenuItem key={item.id} active={index === detailIndex} disabled={item.id === 'execute' && selected.compatibility === 'unsupported'}>
+            <MenuItem key={item.id} active={index === detailIndex} disabled={item.id === 'execute' && (selected.compatibility === 'unsupported' || selected.visitorArtifact)}>
               {item.label}
             </MenuItem>
           ))}

@@ -1280,7 +1280,9 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             runtime.interest_record_capacity = rec.payload.size();
             const json state = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
             if (state.is_discarded() || json_string(state, "format") != "vstrx.interest.v0") continue;
-            runtime.plastic_turn = std::max<uint64_t>(runtime.plastic_turn, uint64_t(json_number(state, "turn", 0)));
+            const uint64_t state_turn = uint64_t(json_number(state, "turn", 0));
+            if (state_turn < runtime.plastic_turn) continue;
+            runtime.plastic_turn = state_turn;
             runtime.last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", runtime.last_mutation_turn));
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
@@ -1333,7 +1335,9 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                 interest_record_capacity = rec.payload.size();
                 const json state = parse_json_no_throw(std::string(reinterpret_cast<const char *>(rec.payload.data()), rec.payload.size()));
                 if (state.is_discarded() || json_string(state, "format") != "vstrx.interest.v0") continue;
-                plastic_turn = std::max<uint64_t>(plastic_turn, uint64_t(json_number(state, "turn", 0)));
+                const uint64_t state_turn = uint64_t(json_number(state, "turn", 0));
+                if (state_turn < plastic_turn) continue;
+                plastic_turn = state_turn;
                 last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", last_mutation_turn));
                 interests.clear();
                 if (state.contains("interests") && state.at("interests").is_array()) {
@@ -1409,14 +1413,16 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const json structure_cfg = op.value("structure", json::object());
         const bool explicit_structural_prune = structural_prune_request(user_text);
         const bool explicit_structural_growth = structural_growth_request(user_text);
-        if (!explicit_structural_prune && !explicit_structural_growth && in_cooldown) {
+        const uint64_t structural_idle = structure_last_turn == 0 || plastic_turn < structure_last_turn ? 0 : plastic_turn - structure_last_turn;
+        const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
+        const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
+        const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
+        if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune && !implicit_structural && in_cooldown) {
             out.message = "vstrx cooldown";
             return out;
         }
-        const uint64_t structural_idle = structure_last_turn == 0 || plastic_turn < structure_last_turn ? 0 : plastic_turn - structure_last_turn;
-        const uint64_t prune_after = uint64_t(json_number(structure_cfg, "prune_after_turns", 8));
         if (json_bool(structure_cfg, "enabled", false) && structure_generations > 0 &&
-            (explicit_structural_prune || (!in_cooldown && prune_after != 0 && structural_idle >= prune_after))) {
+            (explicit_structural_prune || automatic_structural_prune)) {
             const uint64_t configured = uint64_t(json_number(structure_cfg, "growth", 256));
             const uint64_t amount = structure_growth_per_layer != 0 ? structure_growth_per_layer : configured;
             const uint64_t removed = prune_feed_forward_neurons(*this, amount);
@@ -1431,7 +1437,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         }
         const uint64_t max_generations = uint64_t(json_number(structure_cfg, "max_generations", 1));
         if (json_bool(structure_cfg, "enabled", false) && structure_generations < max_generations &&
-            (explicit_structural_growth || (!in_cooldown && implicit_structural_growth(*this, structure_cfg)))) {
+            (explicit_structural_growth || implicit_structural)) {
             const uint64_t growth = uint64_t(json_number(structure_cfg, "growth", 256));
             const uint64_t added = grow_feed_forward_neurons(*this, growth);
             ++structure_generations;

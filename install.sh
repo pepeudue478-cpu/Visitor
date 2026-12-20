@@ -135,3 +135,7 @@ EOF2
 log "installed: vh-cli"
 log "bundled llama-cli: $PREFIX/bin/vh-llama-cli"
 log "temporary build dependencies removed"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) log "note: add $BIN_DIR to PATH or run $BIN_DIR/vh-cli" ;;
+esac
