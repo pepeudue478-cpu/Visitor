@@ -2854,7 +2854,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                 content = "memory already consolidated";
             }
         } else if (!explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune &&
-                   json_bool(op, "memory_enabled", true) &&
+                   json_bool(op, "memory_enabled", false) &&
                    possible_personal_content(user_text)) {
             plan = model_memory_extraction(probe_model, op, user_text);
             if (!plan.is_null()) {
@@ -2944,7 +2944,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation.operation_turn = plastic_turn;
         adaptation.active = true;
         adaptation_records.push_back(std::move(adaptation));
-        if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", true)) {
+        if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
             const double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.02);
             if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error)) {
