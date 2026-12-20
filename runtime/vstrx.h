@@ -67,6 +67,7 @@ struct vstrx_runtime {
     std::vector<float> memory_user_key_cached;
 
     bool load(const std::string & path, std::string & error);
+    bool pregrow_memory(uint64_t block, std::string & error);
     vstrx_result post_turn(const std::string & user_text,
                            const std::function<vstrx_json(const vstrx_json &)> & probe_model,
                            const std::function<bool()> & stop_model,

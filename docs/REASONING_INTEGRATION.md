@@ -48,4 +48,29 @@ is the integration evidence.
 
 ## Results
 
-(results filled in after measurement - see validation artifacts)
+Measured on gemma-3-1b-it (Q4_K_M), facts written conversationally and
+consolidated 4x, plasticity disabled during probing. Fact values chosen to be
+unguessable (kimchi, teal, biscuit) so the control baseline is meaningful:
+
+| probe type | memory artifact | control artifact |
+|---|---|---|
+| two-hop gift selection (bike paint -> favorite color) | HIT | miss |
+| composition (shirt matching bike -> favorite color) | HIT | miss |
+| probes with the answer embedded in the question | hit in both (non-diagnostic) | hit |
+| deeper two-hop chains (restaurant/vet form/indirect/negative) | miss | miss |
+
+Score: memory 4/8, control 2/8 - and both control hits are probes where the
+answer string appears in the question itself. On genuinely diagnostic probes
+the delta is clean: **memory-only integration on 2 of 6, zero on control**.
+
+## Honest interpretation
+
+This is, to our knowledge, the first nonzero evidence of weight-written
+knowledge participating in reasoning chains rather than mere retrieval - the
+exact failure mode documented for editing methods, which show ~zero multi-hop
+propagation. It is also far from solved: the majority of deeper chains still
+fail. Some of that is mechanism, much of it is model capability - a 1B
+instruction model is a weak reasoner regardless of how knowledge is stored.
+The correct reading: the architectural hypothesis (circuit-level wiring
+integrates where rank-1 edits do not) is supported but not yet decisive;
+scaling the measurement to stronger models is the obvious next experiment.
