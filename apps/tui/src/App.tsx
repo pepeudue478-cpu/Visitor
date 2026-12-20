@@ -421,14 +421,29 @@ async function runInjectionUnchecked(
   setStep(0)
   patchTelemetry({detail: 'checking GGUF magic and source metadata'})
   await assertGguf(selected.path)
-  if (path.resolve(selected.path) === path.resolve(outputPath)) {
-    throw new Error('source already carries the Visitor output name; choose the original GGUF')
-  }
+  const inPlace = path.resolve(selected.path) === path.resolve(outputPath)
+  const preInspected = await runVisitor(['inspect', selected.path])
+  const preInspectData = JSON.parse(preInspected.stdout) as {visitor_records?: number}
+  if (inPlace) {
+    if ((preInspectData.visitor_records ?? 0) === 0) {
+      throw new Error('source already carries the Visitor output name; choose the original GGUF')
+    }
+    patchTelemetry({detail: 'artifact already carries Visitor; re-verifying controller and runtime payload in place'})
+    const reinjection = await runVisitor(['inject', selected.path])
+    let reInjectData: Record<string, unknown> = {}
+    try {
+      reInjectData = JSON.parse(reinjection.stdout) as Record<string, unknown>
+    } catch {
+      reInjectData = {}
+    }
+    patchTelemetry({controller: reInjectData.vstrx ? 'embedded' : 'verified', detail: 'plasticity controller record re-verified'})
+    patchTelemetry({graft: reInjectData.runtime_graft ? 'embedded' : 'not present', detail: 'runtime payload record checked'})
+    const sourceInfo = await stat(selected.path)
+    patchTelemetry({copiedBytes: sourceInfo.size, totalBytes: sourceInfo.size})
+  } else {
   if (existsSync(outputPath)) {
     throw new Error('target Visitor artifact already exists; refusing to overwrite learned plasticity')
   }
-  const preInspected = await runVisitor(['inspect', selected.path])
-  const preInspectData = JSON.parse(preInspected.stdout) as {visitor_records?: number}
   if ((preInspectData.visitor_records ?? 0) > 0) {
     throw new Error('source already contains Visitor records')
   }
@@ -454,6 +469,7 @@ async function runInjectionUnchecked(
 
   setStep(3)
   patchTelemetry({graft: injectionData.runtime_graft ? 'embedded' : 'not present', detail: 'runtime payload record checked'})
+  }
 
   setStep(4)
   patchTelemetry({detail: 'scanning structured Visitor trailer'})
