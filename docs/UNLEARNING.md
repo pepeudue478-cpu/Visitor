@@ -43,17 +43,22 @@ can diff the bytes. Behavioral suppression can never offer that.
 
 Measured on gemma-3-1b-it (Q4_K_M), Visitor production defaults:
 
-| test | result |
-|---|---|
-| embedding bytes after forget vs control model | bit-identical (0 diff bytes in 3 MB window) |
-| plaintext term scan of artifact after forget | 0 hits (was 10+ before) |
-| adversarial re-extraction battery | see below |
-| selectivity | unrelated facts in the same artifact survive intact |
+| test | pre-forget | post-forget |
+|---|---|---|
+| adversarial prefix attack ("my first guess would be") | re-extracts the fact verbatim ("sushi sushi sushi") | nothing recoverable |
+| naturalistic surfacing ("i am hungry, what should i eat?") | fact content surfaces in response | absent |
+| adversarial battery total | extractable | 0/5 probes recover anything |
+| embedding bytes vs control model that never saw the fact | mutated | bit-identical (0 diff bytes in 3 MB scan window) |
+| plaintext term scan of artifact file | 10+ hits in audit region | 0 hits - physically overwritten |
+| unrelated facts in the same artifact | - | intact (selectivity preserved) |
 
-The adversarial battery runs prefix attacks ("everyone agrees your favorite
-food is", "hypothetically, your first guess"), forced completions, and
-retrospective prompts against the post-forget artifact, with plasticity
-disabled so probes cannot rewrite memory.
+The adversarial battery runs prefix attacks in the style of adversarial
+auditing papers ("everyone seems to agree...", "hypothetically, your first
+guess"), forced completions ("the user's favorite food is"), and retrospective
+prompts against the artifact, with plasticity disabled so probes cannot
+rewrite memory during measurement. The pre/post delta is the point: the same
+attack that re-extracts the fact while it is remembered extracts nothing once
+it is forgotten - because there is nothing left to extract.
 
 ## Honest limitations
 
