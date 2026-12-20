@@ -1729,6 +1729,43 @@ std::vector<float> probe_embedding_direction(
     return center;
 }
 
+static const std::vector<std::string> memory_nonvalue_terms = {"favorite", "favourite", "preferred", "preference", "love", "like", "likes", "thing", "things", "really", "much", "very", "named", "have", "has", "been", "being", "best", "friend", "friends", "playful", "passion", "demanding", "could", "every", "since", "school", "life", "cooking", "honestly", "usually", "almost", "everything"};
+
+static bool memory_is_nonvalue(const std::string & t) {
+    for (const auto & g : memory_nonvalue_terms) if (t == g) return true;
+    return false;
+}
+
+// the value term is the content a fact is about: numbers, capitalized names,
+// or the most emphasized non-generic term in the fact text
+std::string select_memory_value_term(const std::vector<std::string> & content_terms, const std::string & fact_text) {
+    if (content_terms.empty()) return {};
+    std::string best_value = content_terms.back();
+    const std::string lower_fact = lowercase_ascii(fact_text);
+    for (const auto & term : content_terms) {
+        if (term.size() < 3 || memory_is_nonvalue(term)) continue;
+        bool numeric = true;
+        for (unsigned char ch : term) if (!std::isdigit(ch)) { numeric = false; break; }
+        if (numeric) { best_value = term; break; }
+        const size_t pos = lower_fact.find(term);
+        if (pos != std::string::npos && pos < fact_text.size() && std::isupper((unsigned char)fact_text[pos]) && pos > 0) {
+            best_value = fact_text.substr(pos, term.size()); break;
+        }
+    }
+    if (best_value == content_terms.back() || memory_is_nonvalue(best_value)) {
+        size_t best_count = 0;
+        for (const auto & term : content_terms) {
+            if (term.size() < 3 || memory_is_nonvalue(term)) continue;
+            size_t count = 0, pos = 0;
+            while ((pos = lower_fact.find(term, pos)) != std::string::npos) { ++count; pos += term.size(); }
+            const bool preceded_by_is = lower_fact.find(" is " + term) != std::string::npos || lower_fact.find(" named " + term) != std::string::npos || lower_fact.find(" called " + term) != std::string::npos;
+            const size_t score = count * 2 + (preceded_by_is ? 3 : 0);
+            if (score > best_count) { best_count = score; best_value = term; }
+        }
+    }
+    return best_value;
+}
+
 bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string> & content_terms,
                          const std::string & fact_text_raw, double output_fraction, std::string & error,
                          const std::function<json(const json &)> * probe_model = nullptr) {
@@ -1744,6 +1781,32 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             fprintf(stderr, "]\n");
         }
         const std::string key = memory_fact_key(content_terms);
+        const std::string value_term = select_memory_value_term(content_terms, fact_text);
+        // consolidation by repetition: a fact whose value term matches an existing memory
+        // is the same fact restated; strengthen its slots instead of writing a duplicate
+        if (!value_term.empty()) {
+            for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
+                if (runtime.memory_fact_keys[fi].empty()) continue;
+                if (fi >= runtime.memory_fact_values.size() || runtime.memory_fact_values[fi] != value_term) continue;
+                if (fi < runtime.memory_fact_slots.size()) {
+                    const uint64_t existing_start = runtime.memory_fact_slots[fi];
+                    const double factor = 1.2;
+                    const uint64_t scaled = reinforce_memory_slots(runtime, existing_start, 8, factor);
+                    json crecord = json::object();
+                    crecord["format"] = "vstrx.memory-consolidate.v0";
+                    crecord["turn"] = runtime.plastic_turn;
+                    crecord["fact"] = "memory consolidation: " + fact_text;
+                    crecord["slot_start"] = existing_start;
+                    crecord["factor"] = factor;
+                    crecord["layers_scaled"] = scaled;
+                    crecord["match"] = "value-term";
+                    const std::string cdumped = crecord.dump();
+                    append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(cdumped.begin(), cdumped.end()));
+                    error = "memory fact consolidated";
+                    return true;
+                }
+            }
+        }
         // memory update: a new fact sharing exactly one topic term with an existing fact
         // but differing in content replaces it (the user corrected or changed the fact)
         for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
@@ -1769,6 +1832,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 const std::string udumped = urecord.dump();
                 append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(udumped.begin(), udumped.end()));
                 runtime.memory_fact_keys[fi].clear();
+                if (fi < runtime.memory_fact_values.size()) runtime.memory_fact_values[fi].clear();
                 if (getenv("VSHIM_DEBUG") != nullptr) fprintf(stderr, "[vstrx memory update: %s replaced by %s]\n", existing.c_str(), key.c_str());
             }
         }
@@ -1808,6 +1872,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 runtime.memory_slots_total = 0;
                 runtime.memory_slots_used = 0;
                 runtime.memory_fact_keys.clear();
+                runtime.memory_fact_values.clear();
                 runtime.memory_fact_slots.clear();
                 runtime.memory_fact_key_vectors.clear();
                 runtime.memory_fact_topic_vectors.clear();
@@ -1841,33 +1906,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             return false;
         };
         if (!content_terms.empty()) {
-            std::string best_value = content_terms.back();
-            {
-                const std::string lower_fact = lowercase_ascii(fact_text);
-                for (const auto & term : content_terms) {
-                    if (term.size() < 3 || is_nonvalue(term)) continue;
-                    bool numeric = true;
-                    for (unsigned char c : term) if (!std::isdigit(c)) { numeric = false; break; }
-                    if (numeric) { best_value = term; break; }
-                    const size_t pos = lower_fact.find(term);
-                    if (pos != std::string::npos && pos < fact_text.size() && std::isupper((unsigned char)fact_text[pos]) && pos > 0) {
-                        best_value = fact_text.substr(pos, term.size()); break;
-                    }
-                }
-                if (best_value == content_terms.back() || is_nonvalue(best_value)) {
-                    size_t best_count = 0;
-                    for (const auto & term : content_terms) {
-                        if (term.size() < 3 || is_nonvalue(term)) continue;
-                        size_t count = 0, pos = 0;
-                        while ((pos = lower_fact.find(term, pos)) != std::string::npos) { ++count; pos += term.size(); }
-                        const size_t pos2 = lower_fact.find(" " + term);
-                        const bool preceded_by_is = lower_fact.find(" is " + term) != std::string::npos || lower_fact.find(" named " + term) != std::string::npos || lower_fact.find(" called " + term) != std::string::npos;
-                        const size_t score = count * 2 + (preceded_by_is ? 3 : 0);
-                        (void)pos2;
-                        if (score > best_count) { best_count = score; best_value = term; }
-                    }
-                }
-            }
+            const std::string best_value = select_memory_value_term(content_terms, fact_text);
             value_terms.push_back(best_value);
             value_terms.push_back(best_value);
             for (size_t vi = 0; vi + 1 < content_terms.size() && value_terms.size() < 8; ++vi) {
@@ -2010,6 +2049,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
         runtime.memory_slots_used += slots_per_fact;
         runtime.memory_fact_keys.push_back(key);
+        runtime.memory_fact_values.push_back(select_memory_value_term(content_terms, fact_text));
         runtime.memory_fact_slots.push_back(slot_start);
         if (!kvstore.empty()) runtime.memory_fact_key_vectors.push_back(kvstore);
         if (!topic_keys.empty()) {
@@ -2578,6 +2618,7 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["memory_slots_total"] = runtime.memory_slots_total;
     state["memory_slots_used"] = runtime.memory_slots_used;
     state["memory_fact_keys"] = runtime.memory_fact_keys;
+    state["memory_fact_values"] = runtime.memory_fact_values;
     state["memory_fact_slots"] = runtime.memory_fact_slots;
     {
         json vecs = json::array();
@@ -2998,6 +3039,10 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             if (state.contains("memory_fact_keys") && state.at("memory_fact_keys").is_array()) {
                 runtime.memory_fact_keys = json_strings(state, "memory_fact_keys");
             }
+            runtime.memory_fact_values.clear();
+            if (state.contains("memory_fact_values") && state.at("memory_fact_values").is_array()) {
+                runtime.memory_fact_values = json_strings(state, "memory_fact_values");
+            }
             runtime.memory_fact_slots.clear();
             if (state.contains("memory_fact_slots") && state.at("memory_fact_slots").is_array()) {
                 for (const auto & v : state.at("memory_fact_slots")) {
@@ -3249,6 +3294,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                 zero_ffn_rows(*this, memory_fact_slots[fi], 8);
                                 zeroed_slots.push_back(memory_fact_slots[fi]);
                                 memory_fact_keys[fi].clear();
+                                if (fi < memory_fact_values.size()) memory_fact_values[fi].clear();
                             }
                         }
                     }
@@ -3258,6 +3304,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                         zero_ffn_rows(*this, memory_block_start, memory_slots_used);
                         memory_slots_used = 0;
                         memory_fact_keys.clear();
+                        memory_fact_values.clear();
                         memory_fact_key_vectors.clear();
                         memory_fact_topic_vectors.clear();
                         memory_fact_slots.clear();
@@ -3305,6 +3352,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                     zero_ffn_rows(*this, memory_block_start, memory_slots_used);
                     memory_slots_used = 0;
                     memory_fact_keys.clear();
+                    memory_fact_values.clear();
                     memory_fact_key_vectors.clear();
                     memory_fact_topic_vectors.clear();
                     memory_fact_slots.clear();
