@@ -1495,7 +1495,7 @@ uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_
     // homeostatic negative feedback: blend a fraction of the value direction into the up row
     // so activation drops once the content is already present in the hidden state, which
     // breaks the self-reinforcing repetition loop of constant-pressure injection
-    double homeostasis = 0.0;
+    double homeostasis = 0.5;
     if (const char * env_h = getenv("VSTRX_MEMORY_HOMEOSTASIS")) {
         try { homeostasis = std::stod(env_h); } catch (...) {}
         if (homeostasis < 0) homeostasis = 0;
@@ -3518,7 +3518,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation_records.push_back(std::move(adaptation));
         if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", false)) {
             std::string memory_error;
-            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.025);
+            double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.06);
             if (const char * env_fraction = getenv("VSTRX_MEMORY_FRACTION")) {
                 try { memory_fraction = std::stod(env_fraction); } catch (...) {}
             }
