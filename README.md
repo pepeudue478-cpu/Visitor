@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/visitor-mark.webp" alt="Visitor logo" width="104" height="104" />
-</p>
-
 <h1 align="center">Visitor</h1>
 
 <p align="center">
