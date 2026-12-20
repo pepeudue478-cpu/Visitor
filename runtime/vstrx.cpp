@@ -3679,7 +3679,11 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             return out;
         }
         const uint64_t max_generations = uint64_t(json_number(structure_cfg, "max_generations", 1));
+        // structural growth appends rows after the memory block, which breaks memory-block
+        // contiguity and would silently wipe memory state on the next write. the two layouts
+        // are incompatible; memory takes precedence.
         if (json_bool(structure_cfg, "enabled", false) && structure_generations < max_generations &&
+            memory_slots_total == 0 &&
             (explicit_structural_growth || implicit_structural)) {
             const uint64_t growth = uint64_t(json_number(structure_cfg, "growth", 256));
             std::vector<std::string> trigger_terms;
