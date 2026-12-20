@@ -640,7 +640,8 @@ function App() {
     }
 
     if (key.escape && screen !== 'menu' && screen !== 'injecting') {
-      setScreen(selected ? 'details' : 'menu')
+      if (screen === 'details') setScreen('menu')
+      else setScreen(selected ? 'details' : 'menu')
       return
     }
 
@@ -747,7 +748,10 @@ function App() {
         if (item === 'restore-graft') {
           await beginGraftDiscovery('restore')
         }
-        if (item === 'change') setScreen('menu')
+        if (item === 'change') {
+          setSelected(null)
+          setScreen('menu')
+        }
         if (item === 'back') setScreen('menu')
       }
       return

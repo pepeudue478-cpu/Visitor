@@ -167,6 +167,7 @@ A Visitor-infected GGUF remains a GGUF. Standard metadata and tensor arrays are 
 | `vstrx-wiring` | Semantic initialization records for newly grown feed-forward neurons. |
 | `vstrx-consolid` | Bounded use-dependent consolidation records for grown-neuron output synapses. |
 | `vstrx-repair` | Automatic damping records written after cyclic low-entropy generation is detected. |
+| `vstrx-calib` | Neutral-probe calibration records for grown-neuron wiring and rejected consolidation. |
 
 The file is still passive by itself. Visitor does not pretend otherwise. A runtime must activate the embedded program.
 
@@ -328,7 +329,7 @@ Its responsibilities are deliberately small:
 5. install or restore the runtime compatibility graft in the selected target;
 6. show live transformation telemetry, embedded payload state, and ledger status.
 
-The TUI uses arrow keys and Enter. It can open a native file picker when one is available, scan common model locations, copy the selected artifact instead of mutating the original, derive the output name as `<model-name> (VSTRX).gguf`, and invoke the injector and graft installer. Its execution screen reports real copy bytes, source/output SHA-256 values, tensor counts, Visitor record counts, and validation state.
+The TUI uses arrow keys and Enter. It can open a native file picker when one is available, scan the filesystem, copy the selected artifact instead of mutating the original, derive the output name as `<model-name> (VSTRX).gguf`, and invoke the injector and graft installer. Its execution screen reports real copy bytes, source/output SHA-256 values, tensor counts, Visitor record counts, and validation state.
 
 It is not meant to replace LM Studio, `llama-cli`, OpenCode, or any other client. Once Visitor is embedded, inference remains the job of the user's preferred runtime.
 
