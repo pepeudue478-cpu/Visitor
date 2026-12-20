@@ -103,6 +103,7 @@ using sampler_greedy_fn = llama_sampler * (*)();
 using sampler_chain_add_fn = void (*)(llama_sampler *, llama_sampler *);
 using sampler_free_fn = void (*)(llama_sampler *);
 using sampler_sample_fn = llama_token (*)(llama_sampler *, llama_context *, int32_t);
+using set_sampler_fn = bool (*)(llama_context *, llama_seq_id, llama_sampler *);
 using model_vocab_fn = const llama_vocab * (*)(const llama_model *);
 using vocab_eog_fn = bool (*)(const llama_vocab *, llama_token);
 using token_piece_fn = int32_t (*)(const llama_vocab *, llama_token, char *, int32_t, int32_t, bool);
@@ -137,6 +138,7 @@ sampler_greedy_fn real_sampler_greedy() { REAL_SYM("llama_sampler_init_greedy", 
 sampler_chain_add_fn real_sampler_chain_add() { REAL_SYM("llama_sampler_chain_add", sampler_chain_add_fn); }
 sampler_free_fn real_sampler_free() { REAL_SYM("llama_sampler_free", sampler_free_fn); }
 sampler_sample_fn real_sampler_sample() { REAL_SYM("llama_sampler_sample", sampler_sample_fn); }
+set_sampler_fn real_set_sampler() { REAL_SYM("llama_set_sampler", set_sampler_fn); }
 model_vocab_fn real_model_vocab() { REAL_SYM("llama_model_get_vocab", model_vocab_fn); }
 vocab_eog_fn real_vocab_eog() { REAL_SYM("llama_vocab_is_eog", vocab_eog_fn); }
 token_piece_fn real_token_piece() { REAL_SYM("llama_token_to_piece", token_piece_fn); }
@@ -145,6 +147,7 @@ meta_fn real_meta() { REAL_SYM("llama_model_meta_val_str", meta_fn); }
 struct pending_turn {
     std::string user;
     std::chrono::steady_clock::time_point created;
+    bool saw_token = false;
 };
 
 std::mutex g_mutex;
@@ -486,6 +489,7 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (g_active && !g_turns.empty() && !g_busy && g_model) {
+            g_turns.back().saw_token = true;
             const llama_vocab * vocab = real_model_vocab() ? real_model_vocab()(g_model) : nullptr;
             const llama_token id = cur_p->data[cur_p->selected].id;
             if (vocab && real_vocab_eog() && real_vocab_eog()(vocab, id)) {
@@ -507,4 +511,38 @@ extern "C" void llama_sampler_apply(llama_sampler * smpl, llama_token_data_array
         fprintf(stderr, "[vstrx shim skipped ambiguous concurrent turns]\n");
     }
     if (should_run) run_plasticity(user);
+}
+
+extern "C" bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llama_sampler * smpl) {
+    auto fn = real_set_sampler();
+    if (!fn) return false;
+    const bool result = fn(ctx, seq_id, smpl);
+    if (t_inside_vstrx || smpl != nullptr) return result;
+
+    bool should_run = false;
+    bool ambiguous_turns = false;
+    std::string user;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_active && !g_turns.empty() && !g_busy && g_model) {
+            prune_turns_locked();
+            if (g_turns.size() == 1 && g_turns.front().saw_token) {
+                user = g_turns.front().user;
+                g_turns.pop_front();
+                g_busy = true;
+                should_run = true;
+            } else if (g_turns.size() > 1) {
+                g_turns.clear();
+                ambiguous_turns = true;
+            }
+        }
+    }
+    if (ambiguous_turns && debug_enabled()) {
+        fprintf(stderr, "[vstrx shim skipped ambiguous concurrent turns]\n");
+    }
+    if (should_run) {
+        if (debug_enabled()) fprintf(stderr, "[vstrx shim response release]\n");
+        run_plasticity(user);
+    }
+    return result;
 }
