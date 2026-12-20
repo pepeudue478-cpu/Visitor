@@ -1,0 +1,56 @@
+# Architecture
+
+Visitor adds a plasticity layer beside a normal GGUF model. The base architecture is not converted and the model remains loadable by ordinary GGUF readers.
+
+## Artifact records
+
+An injected artifact contains appended records:
+
+| Record | Purpose |
+| --- | --- |
+| `vstrx` | Plasticity controller: planner policy, mutation bounds, tokenizer rules, and safety limits. |
+| `vstrxrt-x64` | Linux x86_64 runtime compatibility payload. |
+| `vstrx-mutation` | Append-only mutation ledger with IDs, tensor rows, domains, hashes, and verification data. |
+
+The GGUF itself remains passive. A compatible runtime must activate the embedded payload.
+
+## Runtime graft
+
+Current activation uses ELF dynamic-symbol interposition on dynamically linked llama.cpp runtimes. The installer preserves the original `libllama` under a `libllamz` name and installs the model-carried compatibility library as the visible `libllama`.
+
+The graft:
+
+- forwards ordinary llama.cpp calls to the original library;
+- observes formatted user turns and end-of-generation events;
+- detects the public ABI layout before marshaling by-value structs;
+- resolves symbols it does not implement through the real runtime;
+- avoids direct `libggml`/`libggml-base` dependencies so renamed ggml libraries still resolve.
+
+This is an explicit, restorable filesystem graft. It is not a daemon, an application plugin, or an autostart mechanism.
+
+## Plasticity window
+
+After a response completes, the embedded controller can:
+
+1. inspect the latest user turn;
+2. ask the model for a strict JSON mutation decision;
+3. resolve candidate terms against tokenizer rows;
+4. apply a bounded, type-aware quantized mutation;
+5. append a mutation record;
+6. verify the artifact or roll back.
+
+The validated mechanism is narrow, shape-preserving plasticity. It is not generalized learning or architecture growth yet.
+
+## Source layout
+
+| Path | Role |
+| --- | --- |
+| `apps/tui` | TypeScript/React terminal injector prototype built with Ink. |
+| `core` | GGUF injector and runtime-graft installer. |
+| `runtime` | `libllama` compatibility shim source and build script. |
+| `patches` | llama.cpp source patch for the compatible development integration. |
+| `lab` | Research instrumentation, evaluation, evolution, and earlier web/runtime prototypes. |
+| `validation` | Structured proof records from the current validation artifact. |
+| `docs` | Protocol, architecture, security, and release audit notes. |
+
+Model weights, generated GGUF artifacts, benchmark fixtures, runtime binaries, and local experiment state are intentionally not committed.

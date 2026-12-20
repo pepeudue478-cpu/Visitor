@@ -1,0 +1,41 @@
+# model artifacts
+*.gguf
+*.bin
+*.safetensors
+
+# local state and experiments
+lab-state/
+models/
+vendor-tests/
+benchmarks/hidden.json
+*.sqlite
+*.sqlite3
+*.db
+
+# logs and runtime output
+*.log
+*.pid
+*.out
+*.err
+runtime-server.*
+measure-server.log
+server.log
+ui.log
+
+# build outputs
+*.so
+*.o
+*.a
+build/
+dist/
+node_modules/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# OS and editor
+.DS_Store
+.idea/
+.vscode/

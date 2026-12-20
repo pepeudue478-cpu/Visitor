@@ -1,0 +1,677 @@
+import React, {useEffect, useMemo, useRef, useState} from 'react'
+import {Box, Newline, Spacer, Text, render, useApp, useInput} from 'ink'
+import {execFile} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {createReadStream, createWriteStream, existsSync} from 'node:fs'
+import {open, stat} from 'node:fs/promises'
+import path from 'node:path'
+import {promisify} from 'node:util'
+
+const execFileAsync = promisify(execFile)
+
+type Screen =
+  | 'menu'
+  | 'picker'
+  | 'manual'
+  | 'scanning'
+  | 'models'
+  | 'details'
+  | 'injecting'
+  | 'done'
+  | 'error'
+
+type Model = {
+  path: string
+  name: string
+  size: string
+  arch: string
+  quant: string
+  compatibility: 'compatible' | 'needs validation' | 'unsupported'
+}
+
+type Telemetry = {
+  copiedBytes: number
+  totalBytes: number
+  sourceSha: string
+  outputSha: string
+  tensors: number | null
+  records: number | null
+  fileBytes: number | null
+  controller: string
+  graft: string
+  detail: string
+}
+
+const initialTelemetry: Telemetry = {
+  copiedBytes: 0,
+  totalBytes: 0,
+  sourceSha: '',
+  outputSha: '',
+  tensors: null,
+  records: null,
+  fileBytes: null,
+  controller: 'pending',
+  graft: 'pending',
+  detail: 'waiting',
+}
+
+const menuItems = [
+  {id: 'choose', label: 'Choose GGUF file'},
+  {id: 'scan', label: 'View system models'},
+  {id: 'quit', label: 'Quit'},
+]
+
+const detailItems = [
+  {id: 'execute', label: 'Execute Visitor'},
+  {id: 'install-graft', label: 'Install runtime graft'},
+  {id: 'restore-graft', label: 'Restore runtime graft'},
+  {id: 'change', label: 'Change model'},
+  {id: 'back', label: 'Back'},
+]
+
+const injectionSteps = [
+  'Validate source artifact',
+  'Copy model and freeze source checksum',
+  'Append plasticity controller',
+  'Embed runtime payload',
+  'Scan embedded records',
+  'Verify final GGUF structure',
+  'Freeze output checksum',
+]
+
+function inferModel(filePath: string, size = 'unknown'): Model {
+  const name = path.basename(filePath)
+  const lower = name.toLowerCase()
+  const quant = /q[0-9a-z_]+/i.exec(name)?.[0]?.toUpperCase() ?? 'unknown'
+  const arch = lower.includes('gemma')
+    ? 'gemma'
+    : lower.includes('llama')
+      ? 'llama'
+      : lower.includes('mistral')
+        ? 'mistral'
+        : lower.includes('phi')
+          ? 'phi'
+          : 'unknown'
+
+  return {
+    path: filePath,
+    name,
+    size,
+    arch,
+    quant,
+    compatibility: arch === 'gemma' ? 'compatible' : arch === 'unknown' ? 'unsupported' : 'needs validation',
+  }
+}
+
+function formatSize(bytes: number) {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1000))} KB`
+}
+
+function outputPathFor(input: string) {
+  const parsed = path.parse(input)
+  return path.join(parsed.dir, `${parsed.name} (VSTRX)${parsed.ext}`)
+}
+
+function visitorHome() {
+  return path.resolve(process.env.VISITOR_HOME ?? path.join(process.cwd(), '..', '..'))
+}
+
+function visitorPython() {
+  const venvPython = path.join(visitorHome(), '.venv', 'bin', 'python')
+  return process.env.VISITOR_PYTHON ?? (existsSync(venvPython) ? venvPython : 'python3')
+}
+
+async function assertGguf(filePath: string) {
+  const handle = await open(filePath, 'r')
+  try {
+    const magic = Buffer.alloc(4)
+    await handle.read(magic, 0, 4, 0)
+    if (magic.toString('ascii') !== 'GGUF') throw new Error('not a GGUF artifact')
+  } finally {
+    await handle.close()
+  }
+}
+
+async function copyAndHash(source: string, target: string, onProgress: (copied: number, total: number) => void) {
+  const info = await stat(source)
+  const hash = createHash('sha256')
+  let copied = 0
+
+  await new Promise<void>((resolve, reject) => {
+    const input = createReadStream(source)
+    const output = createWriteStream(target, {mode: 0o644})
+    input.on('data', (chunk) => {
+      copied += chunk.length
+      hash.update(chunk)
+      onProgress(copied, info.size)
+    })
+    input.on('error', reject)
+    output.on('error', reject)
+    output.on('finish', resolve)
+    input.pipe(output)
+  })
+
+  return {copied, total: info.size, sha256: hash.digest('hex')}
+}
+
+async function hashFile(filePath: string) {
+  const hash = createHash('sha256')
+  await new Promise<void>((resolve, reject) => {
+    const input = createReadStream(filePath)
+    input.on('data', (chunk) => hash.update(chunk))
+    input.on('error', reject)
+    input.on('end', resolve)
+    input.on('close', resolve)
+    input.on('error', reject)
+  })
+  return hash.digest('hex')
+}
+
+async function runVisitor(args: string[]) {
+  const home = visitorHome()
+  const script = path.join(home, 'core', 'visitor.py')
+  return execFileAsync(visitorPython(), [script, ...args], {
+    maxBuffer: 8 * 1024 * 1024,
+    env: {...process.env, VISITOR_HOME: home},
+  })
+}
+
+async function runGraft(args: string[]) {
+  const home = visitorHome()
+  const script = path.join(home, 'core', 'visitor_graft.py')
+  return execFileAsync(visitorPython(), [script, ...args], {
+    maxBuffer: 4 * 1024 * 1024,
+    env: {...process.env, VISITOR_HOME: home},
+  })
+}
+
+function defaultRuntimeBinDir() {
+  return path.join(visitorHome(), 'runtime', 'llama-bin')
+}
+
+async function pickFile() {
+  try {
+    const {stdout} = await execFileAsync('zenity', [
+      '--file-selection',
+      '--title=Visitor — choose GGUF model',
+      '--file-filter=GGUF models (*.gguf) | *.gguf *.GGUF',
+      '--file-filter=All files | *',
+    ])
+    return stdout.trim() || null
+  } catch {
+    return null
+  }
+}
+
+async function findGguf(roots: string[], maxDepth: number | null, timeout: number) {
+  const existing = roots.filter((root) => existsSync(root))
+  if (!existing.length) return []
+  const depthArgs = maxDepth === null ? [] : ['-maxdepth', String(maxDepth)]
+  try {
+    const {stdout} = await execFileAsync('find', [...existing, ...depthArgs, '-type', 'f', '-iname', '*.gguf', '-size', '+50M'], {
+      maxBuffer: 8 * 1024 * 1024,
+      timeout,
+    })
+    return stdout.split('\n').filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+async function scanSystem() {
+  const home = process.env.HOME ?? '.'
+  const groups = await Promise.all([
+    findGguf([home], 4, 5000),
+    findGguf([
+      path.join(home, 'models'),
+      path.join(home, '.cache'),
+      path.join(home, '.lmstudio'),
+      path.join(home, '.local', 'share'),
+    ], null, 7000),
+    findGguf(['/opt', '/usr/local'], 7, 5000),
+  ])
+  const files = [...new Set(groups.flat())]
+  return Promise.all(
+    files.map(async (file) => {
+      try {
+        const info = await stat(file)
+        return inferModel(file, formatSize(info.size))
+      } catch {
+        return inferModel(file)
+      }
+    }),
+  )
+}
+
+async function runInjection(
+  selected: Model,
+  outputPath: string,
+  setStep: (step: number) => void,
+  patchTelemetry: (patch: Partial<Telemetry>) => void,
+) {
+  setStep(0)
+  patchTelemetry({detail: 'checking GGUF magic and source metadata'})
+  await assertGguf(selected.path)
+  const sourceInfo = await stat(selected.path)
+  patchTelemetry({totalBytes: sourceInfo.size, detail: 'source artifact is a valid GGUF container'})
+
+  setStep(1)
+  const copied = await copyAndHash(selected.path, outputPath, (bytes, total) => {
+    patchTelemetry({copiedBytes: bytes, totalBytes: total, detail: 'streaming artifact copy and checksum'})
+  })
+  patchTelemetry({copiedBytes: copied.copied, totalBytes: copied.total, sourceSha: copied.sha256, detail: 'source checksum frozen'})
+
+  setStep(2)
+  patchTelemetry({detail: 'appending vstrx controller record'})
+  const injection = await runVisitor(['inject', outputPath])
+  let injectionData: Record<string, unknown> = {}
+  try {
+    injectionData = JSON.parse(injection.stdout) as Record<string, unknown>
+  } catch {
+    injectionData = {}
+  }
+  patchTelemetry({controller: injectionData.vstrx ? 'embedded' : 'verified', detail: 'plasticity controller record written'})
+
+  setStep(3)
+  patchTelemetry({graft: injectionData.runtime_graft ? 'embedded' : 'not present', detail: 'runtime payload record checked'})
+
+  setStep(4)
+  patchTelemetry({detail: 'scanning structured Visitor trailer'})
+  const inspected = await runVisitor(['inspect', outputPath])
+  const inspectData = JSON.parse(inspected.stdout) as {tensors?: number; visitor_records?: number; file_bytes?: number}
+  patchTelemetry({
+    tensors: inspectData.tensors ?? null,
+    records: inspectData.visitor_records ?? null,
+    fileBytes: inspectData.file_bytes ?? null,
+    detail: 'embedded records verified',
+  })
+
+  setStep(5)
+  await assertGguf(outputPath)
+  patchTelemetry({detail: 'final artifact remains a valid GGUF container'})
+
+  setStep(6)
+  const outputSha = await hashFile(outputPath)
+  patchTelemetry({outputSha, detail: 'output checksum frozen'})
+}
+
+function Header() {
+  return (
+    <Box flexDirection="column" borderStyle="round" borderColor="green" paddingX={2} paddingY={0}>
+      <Text bold color="green">VISITOR</Text>
+    </Box>
+  )
+}
+
+function MenuItem({active, disabled, children}: {active: boolean; disabled?: boolean; children: React.ReactNode}) {
+  return (
+    <Text color={disabled ? 'gray' : active ? 'green' : 'white'} dimColor={disabled}>
+      {active ? '› ' : '  '}{children}
+    </Text>
+  )
+}
+
+function Help() {
+  return (
+    <Box marginTop={1}>
+      <Text dimColor>↑/↓ move · Enter select · Esc back · Ctrl+C quit</Text>
+    </Box>
+  )
+}
+
+function ModelLine({model, active}: {model: Model; active: boolean}) {
+  const color = model.compatibility === 'compatible' ? 'green' : model.compatibility === 'unsupported' ? 'red' : 'yellow'
+  return (
+    <Box flexDirection="column" marginBottom={1}>
+      <Text color={active ? 'green' : 'white'}>
+        {active ? '› ' : '  '}{model.name} <Text dimColor>{model.size}</Text>
+      </Text>
+      <Text dimColor>    {model.path}</Text>
+      <Text color={color}>    {model.arch} · {model.quant} · {model.compatibility}</Text>
+    </Box>
+  )
+}
+
+function Progress({step, tick, telemetry}: {step: number; tick: number; telemetry: Telemetry}) {
+  const copyFraction = telemetry.totalBytes ? telemetry.copiedBytes / telemetry.totalBytes : 0
+  const rawPercent = step === 1
+    ? copyFraction / injectionSteps.length + 1 / injectionSteps.length
+    : Math.min(1, (step + 1) / injectionSteps.length)
+  const percent = Math.min(100, Math.round(rawPercent * 100))
+  const filled = Math.round(percent / 4)
+  const bar = '█'.repeat(filled) + '░'.repeat(Math.max(0, 25 - filled))
+  const pulse = tick % 4 === 0 ? '●' : tick % 4 === 1 ? '◉' : tick % 4 === 2 ? '○' : '◌'
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Text color="cyan">{pulse} {bar} {percent}%</Text>
+      <Text dimColor>
+        copied {formatSize(telemetry.copiedBytes)} / {formatSize(telemetry.totalBytes)} · tensors {telemetry.tensors ?? 'pending'} · records {telemetry.records ?? 'pending'}
+      </Text>
+      <Text dimColor>
+        source sha {telemetry.sourceSha ? telemetry.sourceSha.slice(0, 18) : 'pending'} · output sha {telemetry.outputSha ? telemetry.outputSha.slice(0, 18) : 'pending'}
+      </Text>
+      <Text dimColor>controller {telemetry.controller} · graft {telemetry.graft} · {telemetry.detail}</Text>
+      <Newline />
+      {injectionSteps.map((label, index) => {
+        const state = index < step ? 'done' : index === step ? 'active' : 'pending'
+        return (
+          <Text key={label} color={state === 'done' ? 'green' : state === 'active' ? 'cyan' : 'gray'}>
+            {state === 'done' ? '✓' : state === 'active' ? '›' : '·'} {label}
+          </Text>
+        )
+      })}
+    </Box>
+  )
+}
+
+function App() {
+  const {exit} = useApp()
+  const [screen, setScreen] = useState<Screen>('menu')
+  const [menuIndex, setMenuIndex] = useState(0)
+  const [modelIndex, setModelIndex] = useState(0)
+  const [detailIndex, setDetailIndex] = useState(0)
+  const menuIndexRef = useRef(0)
+  const modelIndexRef = useRef(0)
+  const detailIndexRef = useRef(0)
+  const injectionStartedRef = useRef(false)
+  const [models, setModels] = useState<Model[]>([])
+  const [selected, setSelected] = useState<Model | null>(null)
+  const [manualPath, setManualPath] = useState('')
+  const [notice, setNotice] = useState('')
+  const [step, setStep] = useState(0)
+  const [tick, setTick] = useState(0)
+  const [telemetry, setTelemetry] = useState<Telemetry>(initialTelemetry)
+
+  const outputPath = useMemo(() => (selected ? outputPathFor(selected.path) : ''), [selected])
+  const patchTelemetry = (patch: Partial<Telemetry>) => setTelemetry((current) => ({...current, ...patch}))
+
+  useEffect(() => {
+    if (screen !== 'injecting') return
+    const timer = setInterval(() => setTick((value) => value + 1), 90)
+    return () => clearInterval(timer)
+  }, [screen])
+
+  useEffect(() => {
+    if (screen !== 'injecting' || !selected || injectionStartedRef.current) return
+    injectionStartedRef.current = true
+    setStep(0)
+    setTelemetry(initialTelemetry)
+
+    runInjection(selected, outputPath, setStep, patchTelemetry)
+      .then(() => setScreen('done'))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        setNotice(message)
+        setScreen('error')
+      })
+  }, [screen, selected, outputPath])
+
+  useEffect(() => {
+    if (screen !== 'details') injectionStartedRef.current = false
+  }, [screen])
+
+  useInput(async (input, key) => {
+    if (key.ctrl && input === 'c') {
+      exit()
+      return
+    }
+
+    if (screen === 'manual') {
+      if (key.escape) {
+        setScreen('menu')
+        return
+      }
+      if (key.return) {
+        const chosen = manualPath.trim()
+        if (!chosen) return
+        try {
+          const info = await stat(chosen)
+          if (!info.isFile()) throw new Error('not a file')
+          setSelected(inferModel(chosen, formatSize(info.size)))
+          setScreen('details')
+        } catch {
+          setNotice('That file does not exist or cannot be read.')
+        }
+        return
+      }
+      if (key.backspace || key.delete) {
+        setManualPath((value) => value.slice(0, -1))
+        return
+      }
+      if (input && !key.ctrl && !key.meta) setManualPath((value) => value + input)
+      return
+    }
+
+    if (key.escape && screen !== 'menu' && screen !== 'injecting') {
+      setScreen(selected ? 'details' : 'menu')
+      return
+    }
+
+    if (screen === 'menu') {
+      if (key.upArrow) {
+        const next = (menuIndexRef.current + menuItems.length - 1) % menuItems.length
+        menuIndexRef.current = next
+        setMenuIndex(next)
+      }
+      if (key.downArrow) {
+        const next = (menuIndexRef.current + 1) % menuItems.length
+        menuIndexRef.current = next
+        setMenuIndex(next)
+      }
+      if (key.return) {
+        const item = menuItems[menuIndexRef.current].id
+        if (item === 'quit') exit()
+        if (item === 'choose') {
+          setScreen('picker')
+          const chosen = await pickFile()
+          if (chosen) {
+            try {
+              const info = await stat(chosen)
+              setSelected(inferModel(chosen, formatSize(info.size)))
+            } catch {
+              setSelected(inferModel(chosen))
+            }
+            setScreen('details')
+          } else {
+            setManualPath('')
+            setNotice('File picker closed. Type the GGUF path manually or press Esc.')
+            setScreen('manual')
+          }
+        }
+        if (item === 'scan') {
+          setScreen('scanning')
+          const found = await scanSystem()
+          setModels(found)
+          setModelIndex(0)
+          modelIndexRef.current = 0
+          setScreen('models')
+        }
+      }
+      return
+    }
+
+    if (screen === 'models') {
+      if (key.upArrow && models.length) {
+        const next = (modelIndexRef.current + models.length - 1) % models.length
+        modelIndexRef.current = next
+        setModelIndex(next)
+      }
+      if (key.downArrow && models.length) {
+        const next = (modelIndexRef.current + 1) % models.length
+        modelIndexRef.current = next
+        setModelIndex(next)
+      }
+      if (key.return && models[modelIndexRef.current]) {
+        setSelected(models[modelIndexRef.current])
+        setScreen('details')
+      }
+      return
+    }
+
+    if (screen === 'details') {
+      if (key.upArrow) {
+        const next = (detailIndexRef.current + detailItems.length - 1) % detailItems.length
+        detailIndexRef.current = next
+        setDetailIndex(next)
+      }
+      if (key.downArrow) {
+        const next = (detailIndexRef.current + 1) % detailItems.length
+        detailIndexRef.current = next
+        setDetailIndex(next)
+      }
+      if (key.return) {
+        const item = detailItems[detailIndexRef.current].id
+        if (item === 'execute' && selected?.compatibility !== 'unsupported') setScreen('injecting')
+        if (item === 'install-graft') {
+          const runtimeBin = defaultRuntimeBinDir()
+          if (!existsSync(outputPath)) {
+            setNotice('Execute Visitor first so the graft payload exists inside the output artifact.')
+          } else if (!existsSync(runtimeBin)) {
+            setNotice(`Runtime directory not found: ${runtimeBin}`)
+          } else {
+            setNotice('Installing runtime graft…')
+            try {
+              await runGraft(['install', outputPath, '--bin-dir', runtimeBin, '--force'])
+              setNotice(`Runtime graft installed in ${runtimeBin}`)
+            } catch (error) {
+              setNotice(error instanceof Error ? error.message : String(error))
+            }
+          }
+        }
+        if (item === 'restore-graft') {
+          const runtimeBin = defaultRuntimeBinDir()
+          setNotice('Restoring runtime graft…')
+          try {
+            await runGraft(['restore', '--bin-dir', runtimeBin])
+            setNotice(`Runtime graft restored in ${runtimeBin}`)
+          } catch (error) {
+            setNotice(error instanceof Error ? error.message : String(error))
+          }
+        }
+        if (item === 'change') setScreen('menu')
+        if (item === 'back') setScreen('menu')
+      }
+      return
+    }
+
+    if (screen === 'done' && key.return) setScreen('details')
+  })
+
+  return (
+    <Box flexDirection="column" paddingX={2} paddingY={1}>
+      <Header />
+      <Newline />
+
+      {screen === 'menu' && (
+        <Box flexDirection="column">
+          <Text bold>Select operation</Text>
+          <Newline />
+          {menuItems.map((item, index) => (
+            <MenuItem key={item.id} active={index === menuIndex}>{item.label}</MenuItem>
+          ))}
+          {selected && (
+            <Box marginTop={1} flexDirection="column">
+              <Text dimColor>selected model</Text>
+              <Text color="green">{selected.path}</Text>
+            </Box>
+          )}
+        </Box>
+      )}
+
+      {screen === 'picker' && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">Opening file manager</Text>
+          <Text dimColor>Choose a .gguf artifact. Its path will be returned to this terminal.</Text>
+        </Box>
+      )}
+
+      {screen === 'manual' && (
+        <Box flexDirection="column">
+          <Text bold>Enter GGUF path</Text>
+          {notice && <Text color="yellow">{notice}</Text>}
+          <Text color="cyan">{manualPath || ' '}</Text>
+        </Box>
+      )}
+
+      {screen === 'scanning' && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">Scanning system for GGUF artifacts</Text>
+          <Text dimColor>Checking home model caches, /opt, and /usr/local…</Text>
+        </Box>
+      )}
+
+      {screen === 'models' && (
+        <Box flexDirection="column">
+          <Text bold>System models <Text dimColor>{models.length} found</Text></Text>
+          <Newline />
+          {models.length === 0 && <Text color="yellow">No GGUF artifacts over 50 MB were found in the scanned locations.</Text>}
+          {models.map((model, index) => <ModelLine key={model.path} model={model} active={index === modelIndex} />)}
+        </Box>
+      )}
+
+      {screen === 'details' && selected && (
+        <Box flexDirection="column">
+          <Text bold>Target artifact</Text>
+          <Newline />
+          <Text>{selected.name}</Text>
+          <Text dimColor>{selected.path}</Text>
+          <Newline />
+          <Text color={selected.compatibility === 'compatible' ? 'green' : 'yellow'}>
+            {selected.arch} · {selected.quant} · {selected.compatibility}
+          </Text>
+          <Newline />
+          <Text dimColor>output name</Text>
+          <Text color="cyan">{outputPath}</Text>
+          <Newline />
+          {notice && <Text color="yellow">{notice}</Text>}
+          {detailItems.map((item, index) => (
+            <MenuItem key={item.id} active={index === detailIndex} disabled={item.id === 'execute' && selected.compatibility === 'unsupported'}>
+              {item.label}
+            </MenuItem>
+          ))}
+        </Box>
+      )}
+
+      {screen === 'injecting' && (
+        <Box flexDirection="column">
+          <Text bold color="cyan">Executing Visitor</Text>
+          <Text dimColor>Preparing {selected?.name}</Text>
+          <Progress step={step} tick={tick} telemetry={telemetry} />
+        </Box>
+      )}
+
+      {screen === 'done' && selected && (
+        <Box flexDirection="column">
+          <Text bold color="green">Visitor embedded</Text>
+          <Text dimColor>source</Text>
+          <Text>{selected.path}</Text>
+          <Text dimColor>target</Text>
+          <Text color="cyan">{outputPath}</Text>
+          <Newline />
+          <Text>Controller {telemetry.controller}. Runtime graft {telemetry.graft}.</Text>
+          <Text dimColor>
+            {telemetry.tensors ?? 0} tensors · {telemetry.records ?? 0} Visitor records · {formatSize(telemetry.fileBytes ?? 0)} final artifact
+          </Text>
+          <Text dimColor>source sha256 {telemetry.sourceSha || 'unavailable'}</Text>
+          <Text dimColor>output sha256 {telemetry.outputSha || 'unavailable'}</Text>
+          <Text dimColor>Press Enter to return.</Text>
+        </Box>
+      )}
+
+      {screen === 'error' && (
+        <Box flexDirection="column">
+          <Text color="red">Visitor execution failed</Text>
+          <Text>{notice || 'Unknown error'}</Text>
+        </Box>
+      )}
+
+      <Spacer />
+      <Help />
+    </Box>
+  )
+}
+
+render(<App />)
