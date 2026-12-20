@@ -1329,6 +1329,240 @@ uint64_t wire_grown_neurons(vstrx_runtime & runtime, uint64_t growth, const std:
     }
 }
 
+void write_zero_row(FILE * f, const gguf_tensor_info & tensor, int64_t row) {
+    const auto * traits = ggml_get_type_traits(tensor.type);
+    if (tensor.type != GGML_TYPE_F32 && (!traits || !traits->from_float_ref)) {
+        throw std::runtime_error("unsupported tensor type for row zeroing");
+    }
+    std::vector<float> zeros(static_cast<size_t>(tensor.width), 0.0f);
+    std::vector<uint8_t> raw(ggml_row_size(tensor.type, tensor.width));
+    if (tensor.type == GGML_TYPE_F32) {
+        std::memcpy(raw.data(), zeros.data(), std::min(raw.size(), zeros.size() * sizeof(float)));
+    } else {
+        traits->from_float_ref(zeros.data(), raw.data(), tensor.width);
+    }
+    const uint64_t offset = tensor.data_offset + uint64_t(row) * tensor.row_bytes;
+    if (!write_exact(f, offset, raw.data(), raw.size())) throw std::runtime_error("cannot write zeroed neuron row");
+}
+
+void zero_ffn_rows(vstrx_runtime & runtime, uint64_t row_start, uint64_t count) {
+    if (count == 0) return;
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for memory slot zeroing");
+    std::unique_ptr<FILE, file_closer> f(raw);
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
+        for (const char * proj : {"gate.weight", "up.weight"}) {
+            const auto tensor = find_tensor(runtime.model_path, prefix + proj);
+            if (int64_t(row_start + count) > tensor.rows) throw std::runtime_error("memory slot range exceeds feed-forward rows");
+            for (uint64_t row = row_start; row < row_start + count; ++row) {
+                write_zero_row(f.get(), tensor, int64_t(row));
+            }
+        }
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush memory slot zeroing");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+}
+
+uint64_t wire_memory_slots(vstrx_runtime & runtime, uint64_t slot_start, uint64_t slot_count,
+                           const std::vector<std::string> & key_terms, const std::vector<std::string> & value_terms,
+                           double output_fraction) {
+    if (slot_count == 0 || key_terms.empty() || value_terms.empty()) return 0;
+    const auto tokenizer_tokens = load_tokens(runtime.model_path);
+    auto key_rows = select_token_rows(tokenizer_tokens, key_terms, 1, 8);
+    if (key_rows.empty()) key_rows = select_subword_rows(tokenizer_tokens, key_terms, 8);
+    auto value_rows = select_token_rows(tokenizer_tokens, value_terms, 1, 8);
+    if (value_rows.empty()) value_rows = select_subword_rows(tokenizer_tokens, value_terms, 8);
+    if (key_rows.empty() || value_rows.empty()) return 0;
+
+    const auto token_tensor = find_tensor(runtime.model_path, "token_embd.weight");
+    const gguf_layout layout = scan_gguf_layout(runtime.model_path);
+    FILE * raw = fopen(runtime.model_path.string().c_str(), "r+b");
+    if (!raw) throw std::runtime_error("cannot open model for memory wiring");
+    std::unique_ptr<FILE, file_closer> f(raw);
+
+    std::vector<float> centroid(size_t(token_tensor.width), 0.0f);
+    const int64_t centroid_samples = std::min<int64_t>(256, token_tensor.rows);
+    for (int64_t sample = 0; sample < centroid_samples; ++sample) {
+        const int64_t row = sample * token_tensor.rows / centroid_samples;
+        const auto values = read_tensor_row_float(f.get(), token_tensor, row);
+        for (size_t i = 0; i < centroid.size(); ++i) centroid[i] += values[i] / float(centroid_samples);
+    }
+    const float centroid_norm = l2norm(centroid);
+    if (centroid_norm <= 0 || !std::isfinite(centroid_norm)) throw std::runtime_error("invalid tokenizer centroid for memory wiring");
+    for (float & x : centroid) x /= centroid_norm;
+
+    std::vector<std::vector<float>> input_directions;
+    for (const int64_t row : key_rows) {
+        auto direction = read_tensor_row_float(f.get(), token_tensor, row);
+        double projection = 0;
+        for (size_t i = 0; i < direction.size(); ++i) projection += double(direction[i]) * centroid[i];
+        for (size_t i = 0; i < direction.size(); ++i) direction[i] -= centroid[i] * float(projection);
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) continue;
+        for (float & x : direction) x /= norm;
+        input_directions.push_back(std::move(direction));
+    }
+    std::vector<std::vector<float>> output_directions;
+    for (const int64_t row : value_rows) {
+        auto direction = read_tensor_row_float(f.get(), token_tensor, row);
+        const float norm = l2norm(direction);
+        if (norm <= 0 || !std::isfinite(norm)) continue;
+        for (float & x : direction) x /= norm;
+        output_directions.push_back(std::move(direction));
+    }
+    if (input_directions.empty() || output_directions.empty()) return 0;
+
+    uint64_t wired = 0;
+    for (uint64_t layer = 0; layer < layout.layers; ++layer) {
+        const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
+        const auto gate = find_tensor(runtime.model_path, prefix + "gate.weight");
+        const auto up = find_tensor(runtime.model_path, prefix + "up.weight");
+        const auto down = find_tensor(runtime.model_path, prefix + "down.weight");
+        if (gate.width != token_tensor.width || up.width != token_tensor.width || down.rows != token_tensor.width) {
+            throw std::runtime_error("memory wiring geometry mismatch");
+        }
+        if (gate.rows != up.rows || down.width != gate.rows || int64_t(slot_start + slot_count) > gate.rows) {
+            throw std::runtime_error("memory slot range exceeds feed-forward shape");
+        }
+        // input side: full rows per slot, direction scaled to the mean norm of pre-existing rows
+        const std::array<float, 2> target_norms = {
+            measure_tensor_row_norm(f.get(), gate, 8),
+            measure_tensor_row_norm(f.get(), up, 8),
+        };
+        for (uint64_t col = 0; col < slot_count; ++col) {
+            const auto & semantic_direction = input_directions[size_t(col) % input_directions.size()];
+            for (size_t projection_index = 0; projection_index < 2; ++projection_index) {
+                const auto * projection = projection_index == 0 ? &gate : &up;
+                const auto & direction = projection_index == 0 ? semantic_direction : centroid;
+                std::vector<float> vals(static_cast<size_t>(projection->width), 0.0f);
+                const float target_norm = target_norms[projection_index];
+                if (target_norm <= 0 || !std::isfinite(target_norm)) continue;
+                for (size_t i = 0; i < vals.size(); ++i) vals[i] = direction[i] * target_norm;
+                write_tensor_row_float(f.get(), *projection, int64_t(slot_start + col), vals);
+            }
+            ++wired;
+        }
+
+        // output side: rewrite down rows with value direction at slot columns
+        const auto * traits = ggml_get_type_traits(down.type);
+        if (down.type != GGML_TYPE_F32 && (!traits || !traits->from_float_ref || !traits->to_float)) {
+            throw std::runtime_error("unsupported tensor type for memory output wiring");
+        }
+        double existing_square = 0;
+        uint64_t existing_count = 0;
+        const int64_t memory_end = int64_t(runtime.memory_block_start + runtime.memory_slots_total);
+        const int64_t base_width = runtime.memory_block_start > 0 ? int64_t(runtime.memory_block_start) : down.width;
+        const int64_t sample_rows = std::min<int64_t>(8, down.rows);
+        std::vector<std::vector<float>> sample_cache;
+        for (int64_t sample_index = 0; sample_index < sample_rows; ++sample_index) {
+            const int64_t sample_row = sample_index * down.rows / sample_rows;
+            const auto sample = read_tensor_row_float(f.get(), down, sample_row);
+            for (int64_t i = 0; i < base_width; ++i) {
+                existing_square += double(sample[size_t(i)]) * sample[size_t(i)];
+                ++existing_count;
+            }
+        }
+        (void)memory_end;
+        const double existing_rms = std::sqrt(existing_square / double(existing_count));
+        if (existing_rms <= 0 || !std::isfinite(existing_rms)) throw std::runtime_error("cannot measure memory output scale");
+        std::vector<double> direction_scales;
+        for (const auto & direction : output_directions) {
+            double square = 0;
+            for (float x : direction) square += double(x) * x;
+            const double rms = std::sqrt(square / double(direction.size()));
+            if (rms <= 0 || !std::isfinite(rms)) throw std::runtime_error("invalid memory output direction");
+            direction_scales.push_back(existing_rms * output_fraction / rms);
+        }
+
+        for (int64_t row = 0; row < down.rows; ++row) {
+            auto vals = read_tensor_row_float(f.get(), down, row);
+            for (uint64_t col = 0; col < slot_count; ++col) {
+                const size_t direction_index = size_t(col) % output_directions.size();
+                vals[size_t(slot_start + col)] = float(output_directions[direction_index][size_t(row)] * direction_scales[direction_index]);
+            }
+            write_tensor_row_float(f.get(), down, row, vals);
+        }
+    }
+    if (fflush(f.get()) != 0) throw std::runtime_error("cannot flush memory wiring");
+#if defined(_WIN32)
+    _commit(_fileno(f.get()));
+#else
+    fsync(fileno(f.get()));
+#endif
+    return wired;
+}
+
+std::string memory_fact_key(const std::vector<std::string> & terms) {
+    std::vector<std::string> sorted = terms;
+    std::sort(sorted.begin(), sorted.end());
+    std::string out;
+    for (const auto & term : sorted) {
+        if (!out.empty()) out += "|";
+        out += term;
+    }
+    return out;
+}
+
+bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string> & content_terms,
+                         const std::string & fact_text, double output_fraction, std::string & error) {
+    try {
+        const std::string key = memory_fact_key(content_terms);
+        for (const auto & existing : runtime.memory_fact_keys) {
+            if (existing == key) {
+                error = "memory fact already stored";
+                return false;
+            }
+        }
+        constexpr uint64_t slots_per_fact = 8;
+        constexpr uint64_t block = 64;
+        if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
+            const auto gate0 = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
+            const uint64_t width = uint64_t(gate0.rows);
+            if (runtime.memory_slots_total == 0) {
+                runtime.memory_block_start = width;
+            } else if (runtime.memory_block_start + runtime.memory_slots_total != width) {
+                error = "memory block is not contiguous with the current feed-forward width";
+                return false;
+            }
+            grow_feed_forward_neurons(runtime, block, {});
+            zero_ffn_rows(runtime, width, block);
+            runtime.memory_slots_total += block;
+            runtime.structural_reload_required = true;
+        }
+        const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
+        std::vector<std::string> key_terms = content_terms;
+        for (const char * user_term : {"user", "you", "your", "preference"}) key_terms.emplace_back(user_term);
+        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, content_terms, output_fraction);
+        if (wired == 0) {
+            error = "no tokenizer grounding for memory slots";
+            return false;
+        }
+        runtime.memory_slots_used += slots_per_fact;
+        runtime.memory_fact_keys.push_back(key);
+        json record = json::object();
+        record["format"] = "vstrx.memory-write.v0";
+        record["turn"] = runtime.plastic_turn;
+        record["fact"] = fact_text;
+        record["terms"] = content_terms;
+        record["slot_start"] = slot_start;
+        record["slots"] = slots_per_fact;
+        record["wired_neurons"] = wired;
+        record["mechanism"] = "ffn key-value slots: keys blend content and user-reference directions; values write content directions into the residual stream";
+        const std::string dumped = record.dump();
+        append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
+        return true;
+    } catch (const std::exception & e) {
+        error = e.what();
+        return false;
+    }
+}
+
 struct tail_backup {
     uint64_t offset = 0;
     std::vector<uint8_t> bytes;
@@ -1876,6 +2110,10 @@ void append_interest_state(vstrx_runtime & runtime) {
     state["last_mutation_turn"] = runtime.last_mutation_turn;
     state["structure_output_fraction"] = runtime.structure_output_fraction;
     state["structure_consolidations"] = runtime.structure_consolidations;
+    state["memory_block_start"] = runtime.memory_block_start;
+    state["memory_slots_total"] = runtime.memory_slots_total;
+    state["memory_slots_used"] = runtime.memory_slots_used;
+    state["memory_fact_keys"] = runtime.memory_fact_keys;
     state["interests"] = json::array();
     std::vector<std::pair<std::string, vstrx_interest>> items(runtime.interests.begin(), runtime.interests.end());
     std::sort(items.begin(), items.end(), [](const auto & a, const auto & b) {
@@ -2235,6 +2473,12 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             runtime.last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", runtime.last_mutation_turn));
             runtime.structure_output_fraction = json_number(state, "structure_output_fraction", runtime.structure_output_fraction);
             runtime.structure_consolidations = uint64_t(json_number(state, "structure_consolidations", runtime.structure_consolidations));
+            runtime.memory_block_start = uint64_t(json_number(state, "memory_block_start", runtime.memory_block_start));
+            runtime.memory_slots_total = uint64_t(json_number(state, "memory_slots_total", runtime.memory_slots_total));
+            runtime.memory_slots_used = uint64_t(json_number(state, "memory_slots_used", runtime.memory_slots_used));
+            if (state.contains("memory_fact_keys") && state.at("memory_fact_keys").is_array()) {
+                runtime.memory_fact_keys = json_strings(state, "memory_fact_keys");
+            }
             runtime.interests.clear();
             if (state.contains("interests") && state.at("interests").is_array()) {
                 for (const auto & item : state.at("interests")) {
@@ -2321,6 +2565,12 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                 last_mutation_turn = uint64_t(json_number(state, "last_mutation_turn", last_mutation_turn));
                 structure_output_fraction = json_number(state, "structure_output_fraction", structure_output_fraction);
                 structure_consolidations = uint64_t(json_number(state, "structure_consolidations", structure_consolidations));
+                memory_block_start = uint64_t(json_number(state, "memory_block_start", memory_block_start));
+                memory_slots_total = uint64_t(json_number(state, "memory_slots_total", memory_slots_total));
+                memory_slots_used = uint64_t(json_number(state, "memory_slots_used", memory_slots_used));
+                if (state.contains("memory_fact_keys") && state.at("memory_fact_keys").is_array()) {
+                    memory_fact_keys = json_strings(state, "memory_fact_keys");
+                }
                 interests.clear();
                 if (state.contains("interests") && state.at("interests").is_array()) {
                     for (const auto & item : state.at("interests")) {
@@ -2477,9 +2727,24 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             for (const size_t pos : positions) {
                 restore_adaptation(*this, adaptation_records[pos], 0, "user-directed adaptation reversal");
             }
+            if (memory_slots_used > 0) {
+                try {
+                    zero_ffn_rows(*this, memory_block_start, memory_slots_used);
+                    memory_slots_used = 0;
+                    memory_fact_keys.clear();
+                    json memory_forget = json::object();
+                    memory_forget["format"] = "vstrx.memory-forget.v0";
+                    memory_forget["turn"] = plastic_turn;
+                    memory_forget["reason"] = "user-directed forgetting";
+                    const std::string dumped_forget = memory_forget.dump();
+                    append_record(model_path, "vstrx-memory", std::vector<uint8_t>(dumped_forget.begin(), dumped_forget.end()));
+                } catch (...) {
+                }
+            }
             append_interest_state(*this);
             out.mutated = true;
             out.message = "vstrx reversed " + std::to_string(positions.size()) + " adaptation records; latest " + newest_id;
+            if (memory_slots_used == 0) out.message += "; associative memory slots zeroed";
             return out;
         }
         if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune) {
@@ -2568,6 +2833,8 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         planner_body["stream"] = false;
         json plan;
         std::string content;
+        bool memory_slots_write_done = false;
+        std::string memory_slots_write_error;
         const memory_fact fact = extract_memory_fact(user_text);
         if (explicit_adaptation) {
             plan = explicit_adaptation_plan(user_text);
@@ -2672,12 +2939,23 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation.operation_turn = plastic_turn;
         adaptation.active = true;
         adaptation_records.push_back(std::move(adaptation));
+        if (domain.rfind("memory-", 0) == 0 && json_bool(op, "memory_enabled", true)) {
+            std::string memory_error;
+            const double memory_fraction = json_number(mutation_cfg, "memory_output_fraction", 0.0002);
+            if (memory_neural_write(*this, terms, json_string(plan, "rationale"), memory_fraction, memory_error)) {
+                memory_slots_write_done = true;
+            } else {
+                memory_slots_write_error = memory_error;
+            }
+        }
         append_interest_state(*this);
         out.mutated = true;
         out.mutation_id = mutated.mutation_id;
         out.message = "vstrx mutated " + std::to_string(mutated.rows) + " rows";
         if (subword_grounding) out.message += " through compositional subword grounding";
         if (!ffn_mutation.empty()) out.message += " and steered feed-forward neurons";
+        if (memory_slots_write_done) out.message += " and wrote associative memory key-value slots";
+        else if (!memory_slots_write_error.empty()) out.message += " (memory slots: " + memory_slots_write_error + ")";
         return out;
     } catch (const std::exception & e) {
         error = e.what();
