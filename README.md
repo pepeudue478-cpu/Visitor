@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="assets/visitor-hero.webp" alt="Visitor neural artifact" width="100%" />
-</p>
-
-<p align="center">
   <img src="assets/visitor-mark.webp" alt="Visitor logo" width="104" height="104" />
 </p>
 
