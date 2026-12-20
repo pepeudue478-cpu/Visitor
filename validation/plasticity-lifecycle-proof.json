@@ -236,6 +236,10 @@
   {
    "capability": "release-final build validation (final32)",
    "evidence": "The final repository state including in-place re-verification (commit b4725c1) was installed from scratch in a clean environment as /tmp/visitor-final32: zero error/fatal/warning lines, no build residue, working launchers. The complete user journey then passed end-to-end through the real terminal UI: fresh model injection (Visitor embedded), in-place artifact re-verification (controller and runtime graft re-verified, 7 records), runtime graft install and restore through the TUI menus, explicit chemistry mutation vstrx-c4aa2f3ce9a58516 (records 3 -> 5), clean Hello negative control, and zero residue after restore. This is the build state validated for publication."
+  },
+  {
+   "capability": "unvalidated architecture graceful behavior (qwen3/q8_0)",
+   "evidence": "A Qwen3 0.6B Q8_0 artifact - an architecture and quantization outside the validated support matrix - was injected and exercised with the final payload as a graceful-degradation probe. Result: no crash, no corruption: the explicit chemistry request produced mutation vstrx-87c6332a13273afb (records 3 -> 5), the Hello control produced none, and ungrafted stock llama-cli loaded the artifact afterward. This is a single positive observation, not a support claim; qwen3 remains outside the validated matrix and displays as 'needs validation' in the TUI."
   }
  ],
  "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
