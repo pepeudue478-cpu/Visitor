@@ -74,6 +74,9 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Llama 3.2 1B | Explicit chemistry adaptation produced mutation `vstrx-97d4c1f662ae0f1e`; 4096 feed-forward neurons were grown, physically pruned, and both artifacts loaded in stock llama.cpp. |
 | Behavioral direction | After that adaptation, the indirect chemistry target improved from rank 88 / -6.4868 logprob to rank 78 / -6.2922. This is measurable movement, not proof of broad learning. |
 | Automatic structural growth | Without an explicit neuron command, repeated marine-biology interest caused Llama to grow 4096 feed-forward neurons at turn 7 (`n_ff` 8192 → 8448 across 16 layers); stock llama.cpp loaded the result. |
+| Automatic structural pruning | After eight inactive turns, Visitor physically removed those 4096 neurons (`n_ff` 8448 → 8192); ungrafted stock llama.cpp loaded the pruned artifact. |
+| Automatic structural recreation | Renewed marine-biology interest recreated 4096 feed-forward neurons without an explicit neuron command (`n_ff` 8192 → 8448). |
+| Automatic synaptic pruning | Inactive chemistry adaptations were removed after six to eight idle turns; token embedding and feed-forward regions were restored byte-exactly from embedded backups. |
 | Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
 | Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |
 | External runtime lifecycle | The terminal UI discovered an LM Studio-style backend, installed the graft into it, and restored it cleanly. |

@@ -36,13 +36,16 @@ This is an explicit, restorable filesystem graft. It is not a daemon, an applica
 After a response completes, the embedded controller can:
 
 1. inspect the latest user turn;
-2. ask the model for a strict JSON mutation decision;
-3. resolve candidate terms against tokenizer rows;
-4. apply a bounded, type-aware quantized mutation;
-5. append a mutation record;
-6. verify the artifact or roll back.
+2. update fixed-capacity interest memory and the persistent inactivity clock;
+3. refresh active mutation state from the embedded ledger under the cross-process model lock;
+4. prune inactive adaptations before attempting new plasticity;
+5. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
+6. resolve candidate terms against tokenizer rows, including folded Latin accents and a small cross-lingual lexicon;
+7. apply a bounded, type-aware quantized mutation;
+8. grow or physically prune feed-forward neurons when structural thresholds are reached;
+9. append verification records or roll back.
 
-The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, pruning, and recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
+The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
 
 ## Source layout
 
