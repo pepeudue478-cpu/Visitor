@@ -30,6 +30,7 @@ struct vstrx_adaptation_state {
     std::vector<int64_t> rows;
     std::vector<std::string> terms;
     std::vector<uint8_t> backup;
+    uint64_t operation_turn = 0;
     bool active = true;
 };
 

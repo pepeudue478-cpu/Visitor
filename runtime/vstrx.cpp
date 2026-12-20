@@ -930,7 +930,8 @@ mutation_result mutate_rows(const std::filesystem::path & path,
                             const std::string & rationale,
                             const std::string & initiator,
                             const std::map<int64_t, std::vector<float>> & directions = {},
-                            const std::string & kind = "token_embedding_scale") {
+                            const std::string & kind = "token_embedding_scale",
+                            uint64_t operation_turn = 0) {
     if (rows.empty()) throw std::runtime_error("no rows selected");
     if (tensor.width <= 0 || tensor.rows <= 0 || tensor.row_bytes == 0) throw std::runtime_error("invalid tensor geometry");
     const auto * traits = ggml_get_type_traits(tensor.type);
@@ -1039,6 +1040,7 @@ mutation_result mutate_rows(const std::filesystem::path & path,
         record["domain"] = domain;
         record["rationale"] = rationale;
         record["initiator"] = initiator;
+        if (operation_turn != 0) record["operation_turn"] = operation_turn;
         record["sha_before"] = sha_before;
         record["sha_after"] = sha_after;
         record["numeric"] = json::object();
@@ -1070,7 +1072,8 @@ std::string adapt_ffn_neurons(const std::filesystem::path & path,
                               const std::string & domain,
                               double alpha,
                               int64_t layer,
-                              const std::vector<int64_t> & direction_token_rows = {}) {
+                              const std::vector<int64_t> & direction_token_rows = {},
+                              uint64_t operation_turn = 0) {
     try {
         const std::string tensor_name = "blk." + std::to_string(layer) + ".ffn_gate.weight";
         const auto ffn_tensor = find_tensor(path, tensor_name);
@@ -1113,7 +1116,7 @@ std::string adapt_ffn_neurons(const std::filesystem::path & path,
         if (rows.empty()) return "";
         std::sort(rows.begin(), rows.end());
         const auto result = mutate_rows(path, ffn_tensor, rows, terms, std::max(0.001, alpha * 0.5),
-            domain + "-ffn", "semantic feed-forward neuron steering", "vstrx-vm", directions, "ffn_neuron_direction");
+            domain + "-ffn", "semantic feed-forward neuron steering", "vstrx-vm", directions, "ffn_neuron_direction", operation_turn);
         return result.mutation_id;
     } catch (...) {
         return "";
@@ -1488,6 +1491,13 @@ bool explicit_adaptation_request(const std::string & user_text) {
     return verb && target;
 }
 
+bool adaptation_reversal_request(const std::string & user_text) {
+    const std::string lower = lower_ascii(user_text);
+    const bool verb = contains_any(lower, {"undo", "revert", "rollback", "deshac", "revert"});
+    const bool target = contains_any(lower, {"adaptation", "mutation", "plasticity", "weight change", "adaptaci", "mutaci", "plasticidad"});
+    return verb && target;
+}
+
 bool structural_growth_request(const std::string & user_text) {
     const std::string lower = lower_ascii(user_text);
     const bool verb = contains_any(lower, {"add", "grow", "create", "expand", "increase", "agreg", "añad", "crea", "expand", "aument"});
@@ -1697,7 +1707,7 @@ std::vector<int64_t> json_i64s(const json & j, const std::string & key) {
     return out;
 }
 
-void restore_adaptation(vstrx_runtime & runtime, vstrx_adaptation_state & adaptation, uint64_t idle_turns) {
+void restore_adaptation(vstrx_runtime & runtime, vstrx_adaptation_state & adaptation, uint64_t idle_turns, const std::string & reason = "inactive adaptation pruned with byte-exact backup restoration") {
     const auto tensor = find_tensor(runtime.model_path, adaptation.tensor);
     if (adaptation.rows.empty() || adaptation.backup.size() != adaptation.rows.size() * tensor.row_bytes) {
         throw std::runtime_error("invalid adaptation backup geometry");
@@ -1747,7 +1757,7 @@ void restore_adaptation(vstrx_runtime & runtime, vstrx_adaptation_state & adapta
     record["mutation_id"] = adaptation.id;
     record["domain"] = adaptation.domain;
     record["idle_turns"] = idle_turns;
-    record["reason"] = "inactive adaptation pruned with byte-exact backup restoration";
+    record["reason"] = reason;
     const std::string dumped = record.dump();
     append_record(runtime.model_path, "vstrx-prune", std::vector<uint8_t>(dumped.begin(), dumped.end()));
     adaptation.active = false;
@@ -1857,6 +1867,7 @@ void refresh_shared_state(vstrx_runtime & runtime) {
             adaptation.rows = json_i64s(mutation, "rows");
             adaptation.terms = json_strings(mutation, "terms");
             adaptation.active = !adaptation.id.empty() && pruned_ids.count(adaptation.id) == 0;
+            adaptation.operation_turn = uint64_t(json_number(mutation, "operation_turn", 0));
             const std::string backup_b64 = json_string(mutation, "backup_b64");
             if (!backup_b64.empty()) {
                 const std::string decoded = base64::decode(backup_b64);
@@ -1933,6 +1944,7 @@ bool vstrx_runtime::load(const std::string & path, std::string & error) {
                 adaptation.rows = json_i64s(mutation, "rows");
                 adaptation.terms = json_strings(mutation, "terms");
                 adaptation.active = !adaptation.id.empty() && pruned_ids.count(adaptation.id) == 0;
+                adaptation.operation_turn = uint64_t(json_number(mutation, "operation_turn", 0));
                 const std::string backup_b64 = json_string(mutation, "backup_b64");
                 if (!backup_b64.empty()) {
                     const std::string decoded = base64::decode(backup_b64);
@@ -2014,6 +2026,33 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const bool automatic_structural_prune = prune_after != 0 && structural_idle >= prune_after;
         const bool implicit_structural = implicit_structural_growth(*this, structure_cfg);
         const bool explicit_adaptation = explicit_adaptation_request(user_text);
+        if (json_bool(op, "reversal_enabled", true) && adaptation_reversal_request(user_text)) {
+            size_t newest = adaptation_records.size();
+            for (size_t pos = adaptation_records.size(); pos-- > 0;) {
+                if (adaptation_records[pos].active) {
+                    newest = pos;
+                    break;
+                }
+            }
+            if (newest == adaptation_records.size()) {
+                out.message = "vstrx found no active adaptation to reverse";
+                return out;
+            }
+            const uint64_t operation_turn = adaptation_records[newest].operation_turn;
+            const std::string newest_id = adaptation_records[newest].id;
+            std::vector<size_t> positions;
+            for (size_t pos = adaptation_records.size(); pos-- > 0;) {
+                if (!adaptation_records[pos].active) continue;
+                if (operation_turn == 0 ? pos == newest : adaptation_records[pos].operation_turn == operation_turn) positions.push_back(pos);
+            }
+            for (const size_t pos : positions) {
+                restore_adaptation(*this, adaptation_records[pos], 0, "user-directed adaptation reversal");
+            }
+            append_interest_state(*this);
+            out.mutated = true;
+            out.message = "vstrx reversed " + std::to_string(positions.size()) + " adaptation records; latest " + newest_id;
+            return out;
+        }
         if (!explicit_adaptation && !explicit_structural_prune && !explicit_structural_growth && !automatic_structural_prune) {
             const double consolidated = consolidate_grown_neurons(*this, structure_cfg);
             if (consolidated > 0) {
@@ -2143,12 +2182,12 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         const double effective_alpha = subword_grounding ? std::max(alpha_min, alpha * 0.5) : alpha;
         const auto tensor = find_tensor(model_path, tensor_name);
         const auto mutated = mutate_rows(model_path, tensor, rows, terms, effective_alpha,
-            json_string(plan, "domain"), json_string(plan, "rationale"), "vstrx-vm");
+            json_string(plan, "domain"), json_string(plan, "rationale"), "vstrx-vm", {}, "token_embedding_scale", plastic_turn);
         std::string ffn_mutation;
         const json ffn_cfg = mutation_cfg.value("ffn", json::object());
         if (json_bool(ffn_cfg, "enabled", true)) {
             ffn_mutation = adapt_ffn_neurons(model_path, tensor, tokenizer_tokens, terms, json_string(plan, "domain"), effective_alpha,
-                int64_t(json_number(ffn_cfg, "layer", 0)), subword_grounding ? rows : std::vector<int64_t>{});
+                int64_t(json_number(ffn_cfg, "layer", 0)), subword_grounding ? rows : std::vector<int64_t>{}, plastic_turn);
         }
         if (!restart_model()) throw std::runtime_error("could not reload model after mutation");
         turns_since_mutation = 0;
@@ -2162,6 +2201,7 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
         adaptation.rows = mutated.row_indices;
         adaptation.terms = terms;
         adaptation.backup = mutated.backup;
+        adaptation.operation_turn = plastic_turn;
         adaptation.active = true;
         adaptation_records.push_back(std::move(adaptation));
         append_interest_state(*this);

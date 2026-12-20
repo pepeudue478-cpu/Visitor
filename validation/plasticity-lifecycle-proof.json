@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-19T09:20:00Z",
+  "recorded_at_utc": "2026-12-19T09:38:00Z",
   "environment": "Linux x86_64, CPU-only llama.cpp dynamic build",
   "model": {
     "path": "local validation artifact (not distributed)",
@@ -168,6 +168,10 @@
     {
       "capability": "same-process live plasticity",
       "evidence": "In one continuously running llama-server process, explicit chemistry adaptation produced mutation vstrx-705c982d64033d1b. Without restarting or reloading the server, the indirect prompt \"The science I want to study is\" moved \" chemistry\" from rank 88 / -6.4868 logprob to rank 80 / -6.3768 on the next independent completion query. Artifact sha256 9aac1cb5ca5b62ca07a47d298bb1d3a7d3bd4b4dd7461ae623f60b6b19b183be."
+    },
+    {
+      "capability": "user-directed grouped adaptation reversal",
+      "evidence": "A SmolLM2 chemistry adaptation wrote token-embedding mutation vstrx-ce66dbd6d4aa28c1 and companion feed-forward mutation vstrx-00717e56c0d900a6 with the same operation_turn. The user request \"Please undo that adaptation.\" reversed both records byte-exactly in one grouped reversal and appended two vstrx-prune audit records; a repeated reversal found no active adaptation. Artifact sha256 22a9db589dd0d76dfe8825371a76222d3a24693332d53811ccda48d798bfc3e5."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."
