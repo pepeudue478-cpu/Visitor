@@ -1935,6 +1935,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         }
         // memory update: a new fact sharing exactly one topic term with an existing fact
         // but differing in content replaces it (the user corrected or changed the fact)
+        uint64_t reuse_slot_start = UINT64_MAX;
         for (size_t fi = 0; fi < runtime.memory_fact_keys.size(); ++fi) {
             const std::string & existing = runtime.memory_fact_keys[fi];
             if (existing.empty() || existing == key) continue;
@@ -1956,6 +1957,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             }
             if (shared.size() == 1 && fi < runtime.memory_fact_slots.size()) {
                 zero_ffn_rows(runtime, runtime.memory_fact_slots[fi], 8);
+                if (reuse_slot_start == UINT64_MAX) reuse_slot_start = runtime.memory_fact_slots[fi];
                 json urecord = json::object();
                 urecord["format"] = "vstrx.memory-update.v0";
                 urecord["turn"] = runtime.plastic_turn;
@@ -2015,7 +2017,8 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
                 runtime.memory_user_key_cached.clear();
             }
         }
-        if (runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
+        const bool have_reuse = reuse_slot_start != UINT64_MAX;
+        if (!have_reuse && runtime.memory_slots_used + slots_per_fact > runtime.memory_slots_total) {
             const auto gate0 = find_tensor(runtime.model_path, "blk.0.ffn_gate.weight");
             const uint64_t width = uint64_t(gate0.rows);
             if (runtime.memory_slots_total == 0) {
@@ -2029,7 +2032,9 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
             runtime.memory_slots_total += block;
             runtime.structural_reload_required = true;
         }
-        const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
+        // a fact being replaced donates its zeroed slots to its replacement, so
+        // corrections do not consume extra capacity.
+        const uint64_t slot_start = have_reuse ? reuse_slot_start : runtime.memory_block_start + runtime.memory_slots_used;
         std::vector<std::string> key_terms;
         for (const char * user_term : {"user", "you", "your", "yours", "preference", "my", "me", "mine", "mi", "mis"}) key_terms.emplace_back(user_term);
         if (getenv("VSTRX_MEMORY_CONTENT_KEYS") != nullptr) {
@@ -2188,7 +2193,7 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         record["mechanism"] = "ffn key-value slots: keys blend content and user-reference directions; values write content directions into the residual stream";
         const std::string dumped = record.dump();
         append_record(runtime.model_path, "vstrx-memory", std::vector<uint8_t>(dumped.begin(), dumped.end()));
-        runtime.memory_slots_used += slots_per_fact;
+        if (!have_reuse) runtime.memory_slots_used += slots_per_fact;
         runtime.memory_fact_keys.push_back(key);
         runtime.memory_fact_values.push_back(select_memory_value_term(content_terms, fact_text));
         runtime.memory_fact_slots.push_back(slot_start);
