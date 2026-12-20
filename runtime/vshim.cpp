@@ -377,7 +377,11 @@ void run_plasticity(const std::string & user) {
         []() { return true; },
         error);
     if (result.mutated) {
-        fprintf(stderr, "\n[vstrx shim: %s (%s)]\n", result.message.c_str(), result.mutation_id.c_str());
+        if (result.mutation_id.empty()) {
+            fprintf(stderr, "\n[vstrx shim: %s]\n", result.message.c_str());
+        } else {
+            fprintf(stderr, "\n[vstrx shim: %s (%s)]\n", result.message.c_str(), result.mutation_id.c_str());
+        }
     } else if (!error.empty()) {
         fprintf(stderr, "\n[vstrx shim disabled: %s]\n", error.c_str());
     } else if (debug_enabled()) {

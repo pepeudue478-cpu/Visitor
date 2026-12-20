@@ -114,6 +114,10 @@
     {
       "capability": "compositional subword grounding",
       "evidence": "A Spanish astrofísica request had no exact tokenizer or lexicon match, but Visitor decomposed the folded term into tokenizer pieces astro/fi/sic, mutated rows 23834, 10188, and 52877 at reduced alpha 0.005 in mutation vstrx-12d187fb77532621, and used those embedding directions to steer blk.0.ffn_gate.weight rows 4019, 6013, and 7680 in mutation vstrx-84b2a6f0e540bdb3."
+    },
+    {
+      "capability": "activity-aware structural retention",
+      "evidence": "Automatic growth in the final runtime recorded trigger terms biology/marine in the structural record and physically grew 4096 feed-forward neurons (n_ff 8192 to 8448). With persisted interest showing those terms last used at turn 20, a neutral turn 21 left all four Visitor records and the grown structure intact. Repeating the same neutral turn with those terms last used at turn 12 made the structure inactive and Visitor physically pruned the same 4096 neurons (n_ff 8448 to 8192). Validation used payload prefix b2acc82aef37bd47."
     }
   ],
   "boundary": "These tests prove real file mutation, structural reshape, persistence, rollback, and synchronization. They do not prove broad capability improvement or safe long-horizon learning."

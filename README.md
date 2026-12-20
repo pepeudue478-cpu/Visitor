@@ -76,6 +76,7 @@ These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx
 | Automatic structural growth | Without an explicit neuron command, repeated marine-biology interest caused Llama to grow 4096 feed-forward neurons at turn 7 (`n_ff` 8192 → 8448 across 16 layers); stock llama.cpp loaded the result. |
 | Automatic structural pruning | After eight inactive turns, Visitor physically removed those 4096 neurons (`n_ff` 8448 → 8192); ungrafted stock llama.cpp loaded the pruned artifact. |
 | Automatic structural recreation | Renewed marine-biology interest recreated 4096 feed-forward neurons without an explicit neuron command (`n_ff` 8192 → 8448). |
+| Activity-aware structural retention | Structural growth records its triggering interest terms. Continued use of those terms prevented pruning on a neutral turn, while stale use still caused the same 4096 neurons to be physically removed. |
 | Automatic synaptic pruning | Inactive chemistry adaptations were removed after six to eight idle turns; token embedding and feed-forward regions were restored byte-exactly from embedded backups. |
 | Explicit command priority | A user-directed adaptation request bypassed unrelated automatic mutation cooldown and executed immediately. |
 | Cross-lingual adaptation | A Spanish `química` request preserved the UTF-8 domain, grounded it through `chemistry`/`chemical`, and mutated the matching Llama tokenizer rows. |

@@ -42,7 +42,7 @@ After a response completes, the embedded controller can:
 5. ask the model for a strict JSON mutation decision or use the deterministic implicit/explicit gates;
 6. resolve candidate terms against tokenizer rows, including folded Latin accents, a small cross-lingual lexicon, and compositional subword grounding when no exact row exists;
 7. apply a bounded, type-aware quantized mutation, reduced in strength for compositional fallback grounding;
-8. grow or physically prune feed-forward neurons when structural thresholds are reached;
+8. grow or physically prune feed-forward neurons when structural thresholds are reached, retaining growth while its triggering interest terms remain in use;
 9. append verification records or roll back.
 
 The validated mechanism is narrow, domain-directed plasticity. It includes shape-preserving synaptic mutation plus mechanical feed-forward growth, automatic inactivity pruning, and interest-driven recreation. It is not yet proof of generalized learning or useful emergent representations in newly created neurons.
