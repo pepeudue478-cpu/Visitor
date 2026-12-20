@@ -648,6 +648,29 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
                 needs_calibration = g_vstrx.structure_wiring_turn != 0 && g_vstrx.structure_calibrated_turn < g_vstrx.structure_wiring_turn;
             }
             if (debug_enabled()) fprintf(stderr, "[vstrx shim active: %s]\n", path_model);
+            // pre-grow memory capacity on first load: memory writes inside an existing
+            // block are pure row writes, so persistent processes (servers, UIs) never hit
+            // the structural-reload wall that otherwise kills plasticity after first growth.
+            bool pregrow_enabled = true;
+            if (g_vstrx.program.contains("memory_pregrow") && g_vstrx.program["memory_pregrow"].is_boolean()) {
+                pregrow_enabled = g_vstrx.program["memory_pregrow"].get<bool>();
+            }
+            if (g_vstrx.program.contains("memory_enabled") && g_vstrx.program["memory_enabled"].is_boolean() &&
+                !g_vstrx.program["memory_enabled"].get<bool>()) {
+                pregrow_enabled = false;
+            }
+            if (getenv("VSHIM_NO_PREGROW") != nullptr) pregrow_enabled = false;
+            if (pregrow_enabled && g_vstrx.memory_slots_total == 0) {
+                t_inside_vstrx = true;
+                std::string pregrow_error;
+                const bool grew = g_vstrx.pregrow_memory(256, pregrow_error);
+                t_inside_vstrx = false;
+                if (grew) {
+                    fprintf(stderr, "[vstrx shim: pre-grew associative memory capacity (256 slots per layer)]\n");
+                } else if (debug_enabled() && !pregrow_error.empty()) {
+                    fprintf(stderr, "[vstrx shim pregrow skipped: %.160s]\n", pregrow_error.c_str());
+                }
+            }
             if (needs_calibration) {
                 t_inside_vstrx = true;
                 std::string calibration_error;

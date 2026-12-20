@@ -3254,6 +3254,27 @@ void refresh_shared_state(vstrx_runtime & runtime) {
 
 } // namespace
 
+bool vstrx_runtime::pregrow_memory(uint64_t block, std::string & error) {
+    try {
+        if (memory_slots_total > 0) return false;
+        const auto gate0 = find_tensor(model_path, "blk.0.ffn_gate.weight");
+        const uint64_t width = uint64_t(gate0.rows);
+        memory_block_start = width;
+        grow_feed_forward_neurons(*this, block, {});
+        zero_ffn_rows(*this, width, block);
+        memory_slots_total = block;
+        memory_slots_used = 0;
+        append_interest_state(*this);
+        return true;
+    } catch (const std::exception & e) {
+        error = e.what();
+        memory_block_start = 0;
+        memory_slots_total = 0;
+        memory_slots_used = 0;
+        return false;
+    }
+}
+
 bool vstrx_runtime::load(const std::string & path, std::string & error) {
     try {
         model_path = std::filesystem::absolute(path);
