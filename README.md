@@ -287,7 +287,7 @@ Required host tools are Python 3.10+ (as `python3`), `curl`, `tar`, `g++`, `make
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
 
-The build downloads pinned, hash-verified copies of llama.cpp and (when needed) Node.js, so it needs internet access and a few GB of free disk while compiling. On a typical machine the build takes five to ten minutes; the final installation is about 240 MB.
+The build downloads pinned, hash-verified copies of llama.cpp and (when needed) Node.js, so it needs internet access and a few GB of free disk while compiling. On a typical machine the build takes ten to twenty-five minutes depending on core count; the final installation is about 240 MB.
 
 ## Using a Visitor model
 
