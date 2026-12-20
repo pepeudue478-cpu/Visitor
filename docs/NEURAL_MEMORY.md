@@ -221,6 +221,24 @@ system, selectively per fact when the fact is identifiable.
   physical limit of instruction tuning, not of the memory: verbalization uses
   the frames the model can enter.
 
+## Persistence in long-running processes
+
+Memory capacity is pre-grown the first time a grafted model loads: the artifact
+grows its own memory block (256 slots per layer, about 32 facts) before serving
+a single token, and the block starts zeroed - functionally invisible until
+written. This matters because memory writes inside an existing block are pure
+row writes: they never reshape tensors, so plasticity keeps working for the
+lifetime of any process. Without pre-growing, the first memory write reshaped
+the feed-forward tensors and every long-running server or UI session needed a
+restart before it could write anything again - memory effectively died after
+the first fact in exactly the deployments people actually use.
+
+Because llama.cpp maps weights with MAP_SHARED, row writes land in the file
+immediately and are durable across restarts; whether they become active inside
+the already-running session depends on kernel page-cache coherence for the
+mapped pages, which we have not verified either way - treat in-session
+activation as unproven and restart activation as guaranteed.
+
 ## Configuration
 
 Neural memory is enabled by default. To disable it, set `memory_enabled` to false in the mutation configuration of the graft. Injection intensity is `memory_output_fraction` (default 0.04, count-scaled). Writes only occur when the user volunteers personal facts; casual use triggers nothing.

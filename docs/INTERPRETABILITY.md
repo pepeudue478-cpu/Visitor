@@ -53,3 +53,25 @@ slots). It does not write arbitrary directions into arbitrary components, and
 the base model's pretrained features remain as opaque to write-access as
 everyone else's. The claim is narrow and real: this is the first system where
 any ground-truth features exist inside a production-scale model at all.
+
+## Evidence artifact
+
+Every Visitor artifact carries its own ground-truth feature catalog in the
+audit ledger. A scan of a memory artifact surfaces records like:
+
+```
+{"fact":" food is sushi","format":"vstrx.memory-write.v0",
+ "mechanism":"ffn key-value slots: keys blend content and user-reference
+ directions; values writ...","calibrated_key_dims":1152,...}
+{"fact":"memory consolidation:  food is sushi","factor":1.2,
+ "layers_scaled":26,"slot_start":6912,"turn":2,...}
+```
+
+Read literally: neurons starting at slot 6912 in the feed-forward layers encode
+the fact "food is sushi", with key dimensionality 1152, consolidated by factor
+1.2 at turn 2. An interpretability researcher can point any probing tool at
+those exact rows and study a feature whose semantics are known a priori - the
+experimental-control primitive the field has never had. Nothing else in the
+literature produces this: not SAEs (which guess), not probing classifiers
+(which correlate), not editing methods (which do not document what they wrote
+where).
