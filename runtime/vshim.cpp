@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -707,7 +708,10 @@ extern "C" llama_model * llama_model_load_from_file(const char * path_model, lla
             if (getenv("VSHIM_NO_PLASTICITY") != nullptr) verify_enabled = false;
             if (g_vstrx.program.contains("memory_verify") && g_vstrx.program["memory_verify"].is_boolean()
                 && !g_vstrx.program["memory_verify"].get<bool>()) verify_enabled = false;
+            static std::set<std::string> verified_paths;
+            if (verify_enabled && verified_paths.count(path_model) > 0) verify_enabled = false;
             if (verify_enabled && g_vstrx.memory_slots_used > 0) {
+                verified_paths.insert(path_model);
                 t_inside_vstrx = true;
                 std::string verify_error;
                 const uint64_t nverified = verify_memory_at_load(g_vstrx, probe_model, 3, verify_error);

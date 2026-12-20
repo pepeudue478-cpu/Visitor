@@ -321,8 +321,14 @@ checkpoint itself.
 (one extra model load plus a handful of short greedy generations, amortized by rotation).
 Heavy but bounded; facts rotate so steady-state cost per load stays constant as memory grows.
 
-**Known limits.** Selective forget still matches against key terms only: `forget my best
-friend` does not match the key `marco` and falls back to total forgetting. Stored fact
-texts (now persisted per memory) are the obvious future matching signal. Measurements are
-single-sample greedy; memories near the surfacing threshold can flip between passes as
-other memories are strengthened around them, which the loop corrects on subsequent loads.
+**Selective forgetting by natural language.** Forget requests that end at the topic
+(`forget my best friend`) extract no post-marker fact at all; the matcher now falls back to
+the content terms of the whole request and additionally matches them against the stored
+original statement of each memory (overlap of two or more content terms). Validated:
+`forget my best friend` zeroes only the `marco` slots and redacts only its ledger regions
+(23), leaving `food|sushi` and `nala` byte-intact; before the fix the same request fell
+back to total forgetting.
+
+**Known limits.** Measurements are single-sample greedy; memories near the surfacing
+threshold can flip between passes as other memories are strengthened around them, which
+the loop corrects on subsequent loads.

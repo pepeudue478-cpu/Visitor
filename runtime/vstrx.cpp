@@ -3661,9 +3661,24 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
             // memory slots must be zeroed even when there are no adaptation records
             if (memory_slots_used > 0) {
                 try {
-                    const auto forget_fact = extract_memory_fact(user_text);
+                    auto forget_fact = extract_memory_fact(user_text);
                     std::vector<uint64_t> zeroed_slots;
                     std::vector<std::string> forgotten_fact_terms;
+                    // a bare forget request often ends at the marker itself ("forget my best friend"),
+                    // leaving the post-marker extraction empty; fall back to the content terms of the
+                    // whole request so selective matching can still identify the target memory
+                    if (!forget_fact.present || forget_fact.terms.empty()) {
+                        memory_fact whole;
+                        whole.present = true;
+                        whole.terms = interest_terms(user_text, 4);
+                        std::vector<std::string> filtered;
+                        for (const auto & t : whole.terms) {
+                            if (t == "forget" || t == "olvida" || t == "olvidar" || t == "borra" || t == "erase") continue;
+                            filtered.push_back(t);
+                        }
+                        whole.terms = filtered;
+                        if (!whole.terms.empty()) forget_fact = whole;
+                    }
                     if (forget_fact.present && !forget_fact.terms.empty()) {
                         const std::string fkey = memory_fact_key(forget_fact.terms);
                         const std::string fvalue = select_memory_value_term(forget_fact.terms, user_text);
@@ -3679,6 +3694,20 @@ vstrx_result vstrx_runtime::post_turn(const std::string & user_text,
                                 for (const auto & t : forget_fact.terms) {
                                     if (t.size() < 4) continue;
                                     if (memory_fact_keys[fi].find(t) != std::string::npos) { match = true; break; }
+                                }
+                            }
+                            if (!match) {
+                                // the original statement is the richest matching signal: "forget my
+                                // best friend" shares no key terms with the key "marco" but the stored
+                                // text "my best friend is marco" contains both
+                                if (fi < memory_fact_texts.size() && !memory_fact_texts[fi].empty()) {
+                                    const std::string ltext = lowercase_ascii(memory_fact_texts[fi]);
+                                    size_t overlap = 0;
+                                    for (const auto & t : forget_fact.terms) {
+                                        if (t.size() < 4) continue;
+                                        if (ltext.find(t) != std::string::npos) ++overlap;
+                                    }
+                                    if (overlap >= 2) match = true;
                                 }
                             }
                             if (match) {
