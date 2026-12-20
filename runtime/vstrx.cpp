@@ -1540,7 +1540,10 @@ bool memory_neural_write(vstrx_runtime & runtime, const std::vector<std::string>
         const uint64_t slot_start = runtime.memory_block_start + runtime.memory_slots_used;
         std::vector<std::string> key_terms = content_terms;
         for (const char * user_term : {"user", "you", "your", "preference"}) key_terms.emplace_back(user_term);
-        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, content_terms, output_fraction);
+        std::vector<std::string> value_terms;
+        if (!content_terms.empty()) value_terms.push_back(content_terms.back());
+        if (content_terms.size() > 1) value_terms.push_back(content_terms.front());
+        const uint64_t wired = wire_memory_slots(runtime, slot_start, slots_per_fact, key_terms, value_terms, output_fraction);
         if (wired == 0) {
             error = "no tokenizer grounding for memory slots";
             return false;
