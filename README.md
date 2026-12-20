@@ -41,16 +41,19 @@ Visitor is an experimental meta-architecture for local language models. It embed
 The base model architecture is not converted or replaced. Its tensors, tokenizer, metadata, and inference path remain intact. Visitor lives beside them as an embedded control layer that can:
 
 - inspect the conversation turn;
-- ask the model whether a narrow adaptation is warranted;
+- learn repeated user interests without an explicit training request;
 - mutate selected quantized tensor rows in the same GGUF file;
+- steer feed-forward neurons toward domain-token embedding directions;
+- add zero-output feed-forward neurons, prune them when inactive, and recreate them later;
+- prune inactive synaptic adaptations and regrow them when the user returns to the domain;
 - append an auditable mutation ledger;
 - verify the result and reject or roll back invalid changes.
 
-The long-term goal is persistent, user-specific neural plasticity in open local models. The current system is an early proof of mechanism: **real weight modification has been demonstrated, but the validated plasticity is still narrow and domain-directed.**
+The long-term goal is persistent, user-specific neural plasticity in open local models. The current system is an early proof of mechanism: **real weight and structure modification has been demonstrated, but validated plasticity is still narrow and domain-directed.**
 
 ## What has been demonstrated
 
-These results come from the validation artifact recorded in [`validation/vstrx-runtime-proof.json`](validation/vstrx-runtime-proof.json). They are proofs of execution and mutation, not claims of broad capability improvement.
+These results come from [`validation/vstrx-runtime-proof.json`](validation/vstrx-runtime-proof.json) and [`validation/plasticity-lifecycle-proof.json`](validation/plasticity-lifecycle-proof.json). They are proofs of execution and mutation, not claims of broad capability improvement.
 
 | Validation | Result |
 | --- | --- |
@@ -61,6 +64,13 @@ These results come from the validation artifact recorded in [`validation/vstrx-r
 | Negative control | `Hello. Reply in one short sentence.` produced planner output `{"mutate":false}` and added no ledger record. |
 | Restore path | A copied runtime was restored byte-exactly to the original `libllama` backup. |
 | Live quantized weights | Mutations were written directly into GGUF tensor rows and verified in the file. |
+| Implicit plasticity | A repeated user interest produced a mutation without an explicit adaptation request. |
+| Synaptic lifecycle | An inactive adaptation was byte-restored, recorded as pruned, then regrown when the user returned to the domain. |
+| Structural lifecycle | 256 zero-output neurons per layer were added across all 26 Gemma layers (6656 total), physically removed after pruning, and recreated on demand. Stock llama.cpp loaded both reshapes. |
+| Semantic neuron steering | Feed-forward mutation `vstrx-147660a63f8271b5` moved selected `blk.0.ffn_gate.weight` rows toward marine-biology token embedding directions. |
+| Rollback | Manual rollback restored the FFN mutation byte-exactly (`matches_original_state=true`). |
+| Concurrent use | Two simultaneous adaptation requests produced one mutation and one cooldown, not a write race. |
+| Fixed interest memory | The fixed-capacity `vstrx-interest` record updated in place without growing the GGUF. |
 
 The final validation model at the time of the proof contained these embedded record types:
 
@@ -130,9 +140,12 @@ A Visitor-infected GGUF remains a GGUF. Standard metadata and tensor arrays are 
 
 | Record | Purpose |
 | --- | --- |
-| `vstrx` | Embedded plasticity program and policy: planner prompt, mutation bounds, validation rules, tokenizer-domain policy, and safety limits. |
+| `vstrx` | Embedded plasticity program and policy: planner prompt, mutation bounds, validation rules, tokenizer-domain policy, structure policy, and safety limits. |
 | `vstrxrt-x64` | Runtime compatibility payload for Linux x86_64 dynamic llama.cpp runtimes. |
-| `vstrx-mutation` | Append-only mutation ledger entries with IDs, domains, terms, rows, hashes, and verification metadata. |
+| `vstrx-interest` | Fixed-capacity user-interest memory updated in place; it does not append one record per turn. |
+| `vstrx-mutation` | Append-only mutation ledger entries with IDs, domains, terms, rows, backups, hashes, and verification metadata. |
+| `vstrx-prune` | Byte-exact inactivation records for inactive adaptations or manual rollback. |
+| `vstrx-structure` | Structural plasticity records for feed-forward neuron growth or physical pruning. |
 
 The file is still passive by itself. Visitor does not pretend otherwise. A runtime must activate the embedded program.
 
@@ -174,11 +187,17 @@ The planner is constrained. It is instructed to mutate only for explicit adaptat
 
 ### 4. Type-aware mutation inside quantized tensors
 
-Visitor does not treat GGUF bytes as a flat float array. The mutation path understands tensor names, dimensions, quantized block layouts, row boundaries, dequantization, perturbation, requantization, and checksum verification.
+Visitor does not treat GGUF bytes as a flat float array. The mutation path understands tensor names, dimensions, quantized block layouts, row boundaries, dequantization, perturbation, requantization, numerical validation, and checksum verification.
 
-Current validated targets include embedding rows and selected attention-weight rows. The system has also implemented type-aware support for Q4_K and Q6_K mutation paths in the laboratory environment.
+Current validated targets include embedding rows and feed-forward gate rows. Token rows are reinforced directly. Feed-forward rows are rotated toward the embedding direction associated with the user's domain terms, so adaptation is not limited to input vocabulary rows.
 
-### 5. Evidence over intention
+### 5. Structural neuron lifecycle
+
+Visitor can reshape the feed-forward width declared by GGUF metadata. Growth adds the same number of neurons to every layer because current GGUF architectures use one global feed-forward width. New output synapses are zero-initialized, leaving the prior function intact; the input side receives small deterministic initial weights. In the Gemma 1B validation artifact, `n_ff` moved from 6912 to 7168 across 26 layers.
+
+Pruning performs the inverse structural rewrite and physically removes the trailing inactive neurons. A later trigger can recreate them. Prior row-level adaptation backups are invalidated by a structural rewrite because tensor offsets change, so the ledger explicitly starts a new structural generation instead of pretending those backups still apply.
+
+### 6. Evidence over intention
 
 A mutation request is not treated as a successful mutation. Visitor validates the write and records exactly what happened. The laboratory framework additionally compares fixed and hidden tests, regression checks, lineage, operator statistics, and rollback behavior.
 
@@ -245,7 +264,7 @@ vh-cli
 
 The installer creates `~/.local/share/visitor`, installs the Python and Node runtime dependencies there, downloads the pinned llama.cpp source, builds a dynamic `llama-cli`/`llama-server` runtime, builds the Visitor runtime payload, and installs the launcher as `~/.local/bin/vh-cli`. Temporary build source, CMake bootstrap files, objects, and intermediates are deleted when installation finishes. Python and Node dependencies remain inside the installation prefix because the injector and TUI need them at runtime.
 
-Required host tools are `python3`, `node`, `npm`, `git`, `curl`, `tar`, `g++`, `make`, `readelf`, and `patch`. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
+Required host tools are `python3`, `node`, `npm`, `curl`, `tar`, `g++`, `make`, and `readelf`. If CMake is missing, the installer bootstraps a temporary copy and removes it with the other build intermediates.
 
 Windows is not supported yet: the current runtime activation mechanism is ELF-specific and targets dynamically linked Linux llama.cpp libraries. A Windows implementation would need a separate DLL-interposition and ABI validation layer.
 
@@ -295,11 +314,16 @@ Read **[the experiment protocol](docs/EXPERIMENT_PROTOCOL.md)** before interpret
 - [x] Cross-ABI validation between release and current development builds
 - [x] LM Studio-style unversioned backend fixture validation
 - [x] Terminal injector application wired end-to-end
+- [x] Implicit user-interest adaptation without explicit training prompts
+- [x] Synaptic pruning and regrowth with byte-exact restoration
+- [x] Structural feed-forward neuron growth, physical pruning, and recreation
+- [x] Semantic feed-forward neuron steering from token embedding directions
+- [x] Cross-process write locking and cooldown synchronization
+- [x] Manual rollback for native Visitor mutations
 - [ ] Real LM Studio application validation
 - [ ] Broader model architecture validation beyond Gemma
 - [ ] Stronger semantic regression suites
-- [ ] Safer concurrent write behavior for server workloads
-- [ ] Declarative dimension graph for future neuron growth
+- [ ] Declarative dimension graph for heterogeneous or per-layer growth
 - [ ] Signed embedded payloads and artifact provenance
 
 ## Repository status

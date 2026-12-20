@@ -43,6 +43,8 @@ struct vstrx_runtime {
     uint64_t interest_record_offset = 0;
     size_t interest_record_capacity = 0;
     uint64_t structure_generations = 0;
+    uint64_t structure_last_turn = 0;
+    uint64_t structure_growth_per_layer = 0;
     std::map<std::string, vstrx_interest> interests;
     std::map<std::string, uint64_t> adaptations;
     std::vector<vstrx_adaptation_state> adaptation_records;

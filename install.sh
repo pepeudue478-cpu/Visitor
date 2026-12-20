@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 
 missing=()
-for cmd in python3 node npm git curl tar g++ make readelf; do need "$cmd"; done
+for cmd in python3 node npm curl tar g++ make readelf; do need "$cmd"; done
 if ((${#missing[@]})); then
   printf '[visitor] missing build requirements: %s\n' "${missing[*]}" >&2
   printf '[visitor] install them with your system package manager, then rerun install.sh.\n' >&2
@@ -31,6 +31,7 @@ for item in apps core runtime patches lab validation docs assets requirements.tx
   rm -rf "$PREFIX/$item"
   cp -a "$ROOT/$item" "$PREFIX/$item"
 done
+rm -f "$PREFIX/runtime/libllama-vstrx.so"
 
 log "creating Python environment"
 python3 -m venv "$PREFIX/.venv"

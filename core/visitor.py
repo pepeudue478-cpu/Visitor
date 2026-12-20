@@ -8,6 +8,7 @@ required to interpret it.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -154,6 +155,7 @@ def vstrx_program() -> bytes:
                 "growth": 256,
                 "max_generations": 1,
                 "implicit_threshold": 5,
+                "prune_after_turns": 8,
             },
             "mutation": {
                 "tensor": "token_embd.weight",
@@ -164,6 +166,10 @@ def vstrx_program() -> bytes:
                 "per_term": 2,
                 "max_rows": 12,
                 "fallback_terms": [],
+                "ffn": {
+                    "enabled": True,
+                    "layer": 0,
+                },
             },
         }],
     }
@@ -795,24 +801,30 @@ def cmd_mutate_direction(args: argparse.Namespace) -> None:
 
 def cmd_rollback(args: argparse.Namespace) -> None:
     path = Path(args.model)
-    records = iter_records(path, {"mutation", "rollback"})
+    records = iter_records(path, {"mutation", "rollback", "vstrx-mutation", "vstrx-prune"})
     mutation_records = []
     for rec in records:
-        if rec["type"] != "mutation":
+        if not rec["payload"]:
             continue
-        header, backup = unpack_mutation(rec["payload"])
-        mutation_records.append((rec["index"], header, backup))
+        if rec["type"] == "mutation":
+            header, backup = unpack_mutation(rec["payload"])
+        elif rec["type"] == "vstrx-mutation":
+            header = json.loads(rec["payload"])
+            backup = np.frombuffer(base64.b64decode(header["backup_b64"]), dtype=np.uint8)
+        else:
+            continue
+        mutation_records.append((rec["index"], header, backup, rec["type"]))
     if args.id:
         selected = [item for item in mutation_records if item[1]["id"] == args.id]
     else:
         selected = mutation_records[-1:] if mutation_records else []
     if not selected:
         raise SystemExit("matching mutation not found")
-    index, header, backup = selected[-1]
+    index, header, backup, record_type = selected[-1]
     selected_pos = mutation_records.index(selected[-1])
     rowset = set(header["rows"])
     conflicts = []
-    for later_index, later_header, _ in mutation_records[selected_pos + 1:]:
+    for later_index, later_header, _, _ in mutation_records[selected_pos + 1:]:
         if later_header["tensor"] == header["tensor"] and rowset.intersection(later_header["rows"]):
             conflicts.append({"index": later_index, "id": later_header["id"], "overlap": sorted(rowset.intersection(later_header["rows"]))})
     if conflicts:
@@ -836,7 +848,13 @@ def cmd_rollback(args: argparse.Namespace) -> None:
         "restored_sha256": sha256(restored),
         "exact_restore_verified": verified,
     }
-    rec = append_record(path, "rollback", json.dumps(rb).encode())
+    if record_type == "vstrx-mutation":
+        rb["format"] = "vstrx.prune.v0"
+        rb["mutation_id"] = header["id"]
+        rb["initiator"] = "manual-rollback"
+        rec = append_record(path, "vstrx-prune", json.dumps(rb).encode())
+    else:
+        rec = append_record(path, "rollback", json.dumps(rb).encode())
     print(json.dumps({"rolled_back": header["id"], "record": rec}, indent=2))
 
 
