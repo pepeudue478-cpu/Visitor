@@ -93,11 +93,11 @@ const injectionSteps = [
   'Freeze output checksum',
 ]
 
-function inferModel(filePath: string, size = 'unknown'): Model {
+function inferModel(filePath: string, size = 'unknown', detectedArch: string | null = null): Model {
   const name = path.basename(filePath)
   const lower = name.toLowerCase()
   const quant = /q[0-9a-z_]+/i.exec(name)?.[0]?.toUpperCase() ?? 'unknown'
-  const arch = lower.includes('gemma')
+  const filenameArch = lower.includes('gemma')
     ? 'gemma'
     : lower.includes('llama')
       ? 'llama'
@@ -106,6 +106,8 @@ function inferModel(filePath: string, size = 'unknown'): Model {
         : lower.includes('phi')
           ? 'phi'
           : 'unknown'
+  const arch = detectedArch ?? filenameArch
+  const normalizedArch = arch.toLowerCase()
 
   return {
     path: filePath,
@@ -113,7 +115,7 @@ function inferModel(filePath: string, size = 'unknown'): Model {
     size,
     arch,
     quant,
-    compatibility: arch.startsWith('gemma') || arch === 'llama' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
+    compatibility: normalizedArch.startsWith('gemma') || normalizedArch === 'llama' ? 'compatible' : lower.endsWith('.gguf') ? 'needs validation' : 'unsupported',
     visitorArtifact: lower.includes('(vstrx)'),
   }
 }
@@ -122,6 +124,64 @@ function formatSize(bytes: number) {
   if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`
   return `${Math.max(1, Math.round(bytes / 1000))} KB`
+}
+
+async function readGgufArchitecture(filePath: string) {
+  let handle
+  try {
+    handle = await open(filePath, 'r')
+    const buffer = Buffer.alloc(65536)
+    const {bytesRead} = await handle.read(buffer, 0, buffer.length, 0)
+    if (bytesRead < 24 || buffer.toString('ascii', 0, 4) !== 'GGUF') return null
+    let offset = 24
+    const metadataCount = Number(buffer.readBigUInt64LE(16))
+    const fixedSizes: Record<number, number> = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    const readString = () => {
+      if (offset + 8 > bytesRead) return null
+      const length = Number(buffer.readBigUInt64LE(offset))
+      offset += 8
+      if (length < 0 || offset + length > bytesRead) return null
+      const value = buffer.toString('utf8', offset, offset + length)
+      offset += length
+      return value
+    }
+    for (let index = 0; index < Math.min(metadataCount, 512); ++index) {
+      const key = readString()
+      if (key === null || offset + 4 > bytesRead) return null
+      const valueType = buffer.readUInt32LE(offset)
+      offset += 4
+      if (valueType === 8) {
+        const value = readString()
+        if (value === null) return null
+        if (key === 'general.architecture') return value
+        continue
+      }
+      if (valueType === 9) {
+        if (offset + 12 > bytesRead) return null
+        const subtype = buffer.readUInt32LE(offset)
+        const count = Number(buffer.readBigUInt64LE(offset + 4))
+        offset += 12
+        if (subtype === 8) {
+          for (let item = 0; item < count; ++item) {
+            if (readString() === null) return null
+          }
+          continue
+        }
+        const size = fixedSizes[subtype]
+        if (!size || offset + size * count > bytesRead) return null
+        offset += size * count
+        continue
+      }
+      const size = fixedSizes[valueType]
+      if (!size || offset + size > bytesRead) return null
+      offset += size
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    if (handle) await handle.close()
+  }
 }
 
 function outputPathFor(input: string) {
@@ -310,8 +370,8 @@ async function scanSystem() {
   const models = await Promise.all(
     files.map(async (file) => {
       try {
-        const info = await stat(file)
-        return inferModel(file, formatSize(info.size))
+        const [info, architecture] = await Promise.all([stat(file), readGgufArchitecture(file)])
+        return inferModel(file, formatSize(info.size), architecture)
       } catch {
         return inferModel(file)
       }
