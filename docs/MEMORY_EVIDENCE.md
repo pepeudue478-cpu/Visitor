@@ -161,3 +161,26 @@ memory survives byte-intact).
 
 Fact extraction coverage was also widened toward human-level memory: identity,
 location, family relations, negative preferences, studies, in English and Spanish.
+
+## Update — disposition battery after the bug-fix round (2026-12-20)
+
+Battery on the post-fix 31-turn endgame artifact (8 coexisting facts), compared with
+control behavior on identical frames:
+
+| probe frame | result | rep ratio |
+|---|---|---|
+| open "i'm hungry, what should i order" | clean varied response, no loop | 0.03 |
+| open "paint my room, color ideas" | clean varied response | 0.03 |
+| open weekend-hobby / gift frames | clean varied responses | 0.03-0.09 |
+| morning drink suggestion | coffee surfaces - but degenerates into a loop | 0.92 |
+| direct "what's my favorite color" | purple content surfaces (inside hedged frame) | 0.12 |
+| forced completion "the user's favorite drink is" | coffee surfaces - then loops | 0.84 |
+| control model on the same forced frame | varied placeholder text, no loop | low |
+
+Interpretation, honestly: the consolidation cap and homeostasis fixed degeneration in
+*open* scenarios (the failure mode users actually hit in conversation). Forced-completion
+frames still loop: once the content token is generated, its own recurrence outpaces the
+homeostatic suppression at production strengths. The loop is injection-driven (control
+does not loop on identical frames), so the remaining frontier is calibration of the
+strength/suppression balance - the closed-loop verification direction documented in
+NEURAL_MEMORY.md is the proposed mechanism, not yet implemented.
